@@ -7,6 +7,7 @@
 #include <juce_audio_basics/juce_audio_basics.h>
 
 #include "EngineTypes.h"
+#include "RenderTypes.h"
 #include "ResamplingVoice.h"
 #include "SampleExchange.h"
 
@@ -39,6 +40,12 @@ public:
     void setAuditionGain(float gain) noexcept;
     bool isAuditioning() const noexcept;
     float getAuditionGain() const noexcept;
+
+    void setRandomSeed(uint32_t seed) noexcept;
+    bool hasActiveVoices() const noexcept;
+    RenderSnapshot captureRenderSnapshot(const ParameterSnapshot& parameters,
+                                         double sampleRate,
+                                         uint32_t seed) const;
 
     SampleExchange& sampleExchange() noexcept { return exchange; }
     void reclaimSamples();

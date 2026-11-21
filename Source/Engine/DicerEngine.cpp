@@ -214,6 +214,45 @@ float DicerEngine::getAuditionGain() const noexcept
     return auditionGain.load(std::memory_order_relaxed);
 }
 
+void DicerEngine::setRandomSeed(uint32_t seed) noexcept
+{
+    audioRngState = seed != 0 ? seed : 0x9e3779b9u;
+}
+
+bool DicerEngine::hasActiveVoices() const noexcept
+{
+    for (const auto& slot : slots)
+        for (const auto& voice : slot.voices)
+            if (voice.playing)
+                return true;
+
+    return false;
+}
+
+RenderSnapshot DicerEngine::captureRenderSnapshot(const ParameterSnapshot& parameters,
+                                                  double sampleRate,
+                                                  uint32_t seed) const
+{
+    RenderSnapshot snapshot;
+    snapshot.parameters = parameters;
+    snapshot.sampleRate = sampleRate > 0.0 ? sampleRate : hostRate;
+    snapshot.seed = seed;
+
+    for (int slot = 0; slot < 4; ++slot)
+    {
+        juce::AudioBuffer<float> audio;
+        double sourceRate = sampleRate;
+        if (! exchange.copyPublished(slot, audio, sourceRate) || audio.getNumSamples() < 2)
+            continue;
+
+        snapshot.samples[static_cast<size_t>(slot)] = std::make_unique<SampleData>();
+        snapshot.samples[static_cast<size_t>(slot)]->audio = std::move(audio);
+        snapshot.samples[static_cast<size_t>(slot)]->sourceRate = sourceRate;
+    }
+
+    return snapshot;
+}
+
 void DicerEngine::reclaimSamples()
 {
     exchange.reclaim();

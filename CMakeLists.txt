@@ -46,6 +46,8 @@ target_sources(SampleDicer PRIVATE
   Source/Engine/SampleExchange.cpp Source/Engine/SampleExchange.h
   Source/Services/SampleLoader.cpp Source/Services/SampleLoader.h
   Source/Services/StateCodec.cpp Source/Services/StateCodec.h
+  Source/Services/OfflineExporter.cpp Source/Services/OfflineExporter.h
+  Source/Engine/RenderTypes.h
   Source/Database/SampleDatabase.cpp Source/Database/SampleDatabase.h
   Source/Database/SampleScanner.cpp Source/Database/SampleScanner.h
   Source/UI/SampleBrowserModalComponent.cpp Source/UI/SampleBrowserModalComponent.h)
@@ -101,11 +103,13 @@ if(SAMPLEDICER_BUILD_TESTS AND BUILD_TESTING)
     Tests/ResamplingTests.cpp
     Tests/SampleExchangeTests.cpp
     Tests/StateRestoreTests.cpp
+    Tests/ExportTests.cpp
     Source/PluginProcessor.cpp Source/PluginProcessor.h
     Source/PluginEditor.cpp Source/PluginEditor.h
     Source/Engine/DicerEngine.cpp
     Source/Engine/DicerEngine.h
     Source/Engine/EngineTypes.h
+    Source/Engine/RenderTypes.h
     Source/Engine/ResamplingVoice.cpp
     Source/Engine/ResamplingVoice.h
     Source/Engine/SampleExchange.cpp
@@ -114,6 +118,8 @@ if(SAMPLEDICER_BUILD_TESTS AND BUILD_TESTING)
     Source/Services/SampleLoader.h
     Source/Services/StateCodec.cpp
     Source/Services/StateCodec.h
+    Source/Services/OfflineExporter.cpp
+    Source/Services/OfflineExporter.h
     Source/Database/SampleDatabase.cpp Source/Database/SampleDatabase.h
     Source/Database/SampleScanner.cpp Source/Database/SampleScanner.h
     Source/UI/SampleBrowserModalComponent.cpp Source/UI/SampleBrowserModalComponent.h)
@@ -131,4 +137,5 @@ if(SAMPLEDICER_BUILD_TESTS AND BUILD_TESTING)
   add_test(NAME Resampling COMMAND SampleDicerTests --suite Resampling)
   add_test(NAME SampleExchange COMMAND SampleDicerTests --suite SampleExchange)
   add_test(NAME StateRestore COMMAND SampleDicerTests --suite StateRestore)
+  add_test(NAME Export COMMAND SampleDicerTests --suite Export)
 endif()
