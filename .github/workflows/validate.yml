@@ -28,7 +28,6 @@ jobs:
         run: >
           cmake -S . -B build -G Ninja
           -DCMAKE_BUILD_TYPE=Release
-          -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
           -DSAMPLEDICER_BUILD_TESTS=ON
           -DSAMPLEDICER_INSTALL_AFTER_BUILD=OFF
 
@@ -38,12 +37,18 @@ jobs:
       - name: Run unit tests
         run: ctest --test-dir build --output-on-failure
 
-      - name: Verify universal binaries
+      - name: Build universal bundles for architecture check
         run: |
+          cmake -S . -B build-universal -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" \
+            -DSAMPLEDICER_BUILD_TESTS=OFF \
+            -DSAMPLEDICER_INSTALL_AFTER_BUILD=OFF
+          cmake --build build-universal --target SampleDicer_VST3 SampleDicer_AU SampleDicer_Standalone
           for binary in \
-            "build/SampleDicer_artefacts/Release/VST3/Sample Dicer.vst3/Contents/MacOS/Sample Dicer" \
-            "build/SampleDicer_artefacts/Release/AU/Sample Dicer.component/Contents/MacOS/Sample Dicer" \
-            "build/SampleDicer_artefacts/Release/Standalone/Sample Dicer.app/Contents/MacOS/Sample Dicer"; do
+            "build-universal/SampleDicer_artefacts/Release/VST3/Sample Dicer.vst3/Contents/MacOS/Sample Dicer" \
+            "build-universal/SampleDicer_artefacts/Release/AU/Sample Dicer.component/Contents/MacOS/Sample Dicer" \
+            "build-universal/SampleDicer_artefacts/Release/Standalone/Sample Dicer.app/Contents/MacOS/Sample Dicer"; do
             archs="$(lipo -archs "$binary")"
             echo "$binary: $archs"
             echo "$archs" | grep -q arm64
