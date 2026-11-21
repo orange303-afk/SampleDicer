@@ -221,16 +221,19 @@ void SampleDicerAudioProcessor::playAuditionSample(const juce::File& file, float
     auditionBuffer = std::move(newBuf);
     auditionSampleRate = sr > 0.0 ? sr : hostRate;
     auditionGain.store(gain, std::memory_order_relaxed);
-    auditionReadPos.store(0, std::memory_order_release);
+    auditionVoice.prepare(auditionSampleRate, hostRate, 0.0);
+    auditionVoice.reset(0.0);
+    auditionCurrentGain = 0.0f;
+    auditionPosition.store(0.0, std::memory_order_release);
   }
 }
 void SampleDicerAudioProcessor::stopAudition()
 {
-  auditionReadPos.store(-1, std::memory_order_release);
+  auditionPosition.store(-1.0, std::memory_order_release);
 }
 bool SampleDicerAudioProcessor::isAuditioning() const noexcept
 {
-  return auditionReadPos.load(std::memory_order_acquire) >= 0;
+  return auditionPosition.load(std::memory_order_acquire) >= 0.0;
 }
 void SampleDicerAudioProcessor::setAuditionGain(float gain) noexcept
 {
@@ -303,50 +306,56 @@ void SampleDicerAudioProcessor::processBlock(juce::AudioBuffer<float>& out,juce:
   const auto parameters=parameterSnapshot();
   if(auto* playHead=getPlayHead())if(auto position=playHead->getPosition()){const auto playing=position->getIsPlaying();if(transportStateKnown&&playing!=lastTransportPlaying)engine.stopAllVoices();lastTransportPlaying=playing;transportStateKnown=true;}
   {const juce::ScopedTryLock guard(lock);if(guard.isLocked())engine.process(out,midi,parameters);else engine.applyMidiEvents(midi,parameters);}
-  int curAuditionPos = auditionReadPos.load(std::memory_order_acquire);
-  if (curAuditionPos >= 0)
+  auto currentAuditionPosition = auditionPosition.load(std::memory_order_acquire);
+  if (currentAuditionPosition >= 0.0)
   {
     const juce::SpinLock::ScopedTryLockType aLock(auditionLock);
     if (aLock.isLocked())
     {
-      const int totalAuditionSamples = auditionBuffer.getNumSamples();
-      if (curAuditionPos < totalAuditionSamples)
+      const auto totalAuditionSamples = auditionBuffer.getNumSamples();
+      if (currentAuditionPosition < static_cast<double>(totalAuditionSamples))
       {
-        const int numSamplesToRender = out.getNumSamples();
-        const int channels = juce::jmin(out.getNumChannels(), auditionBuffer.getNumChannels());
-        const float g = auditionGain.load(std::memory_order_relaxed);
-        const double speedRatio = (auditionSampleRate > 0.0 && hostRate > 0.0)
-                                    ? (auditionSampleRate / hostRate) : 1.0;
-        for (int i = 0; i < numSamplesToRender; ++i)
+        const auto channels = juce::jmin(out.getNumChannels(), auditionBuffer.getNumChannels());
+        const auto targetGain = auditionGain.load(std::memory_order_relaxed);
+        const auto smoothing = 1.0f - static_cast<float>(std::exp(-1.0 / (0.005 * hostRate)));
+        auditionVoice.setPosition(currentAuditionPosition);
+
+        for (int i = 0; i < out.getNumSamples(); ++i)
         {
-          const int sampleIdx = static_cast<int>(curAuditionPos + i * speedRatio);
-          if (sampleIdx >= totalAuditionSamples)
+          if (auditionVoice.position() >= static_cast<double>(totalAuditionSamples))
           {
-            auditionReadPos.store(-1, std::memory_order_release);
+            auditionPosition.store(-1.0, std::memory_order_release);
             break;
           }
+
+          auditionCurrentGain += (targetGain - auditionCurrentGain) * smoothing;
+
           for (int ch = 0; ch < out.getNumChannels(); ++ch)
           {
-            const int srcCh = (ch < channels) ? ch : 0;
-            const float s = auditionBuffer.getSample(srcCh, sampleIdx) * g;
-            out.addSample(ch, i, s);
+            const auto srcCh = (ch < channels) ? ch : 0;
+            const auto* source = auditionBuffer.getReadPointer(srcCh);
+            out.addSample(ch, i,
+                          auditionVoice.read(source, totalAuditionSamples) * auditionCurrentGain);
           }
+
+          auditionVoice.advance();
         }
-        if (auditionReadPos.load(std::memory_order_relaxed) >= 0)
+
+        if (auditionPosition.load(std::memory_order_relaxed) >= 0.0)
         {
-          const int advancedPos = static_cast<int>(curAuditionPos + numSamplesToRender * speedRatio);
-          if (advancedPos >= totalAuditionSamples)
-            auditionReadPos.store(-1, std::memory_order_release);
+          if (auditionVoice.position() >= static_cast<double>(totalAuditionSamples))
+            auditionPosition.store(-1.0, std::memory_order_release);
           else
-            auditionReadPos.store(advancedPos, std::memory_order_release);
+            auditionPosition.store(auditionVoice.position(), std::memory_order_release);
         }
       }
       else
       {
-        auditionReadPos.store(-1, std::memory_order_release);
+        auditionPosition.store(-1.0, std::memory_order_release);
       }
     }
   }
+
 }
 void SampleDicerAudioProcessor::captureGeneration(){for(int s=0;s<4;++s){previousGeneration.files[(size_t)s]=slots[(size_t)s].file;int index=0;for(auto name:{"gain","pitch","start","shift","fade"})previousGeneration.values[(size_t)s][(size_t)index++]=state.getRawParameterValue(id(s,name))->load();}hasPreviousGeneration=true;}
 void SampleDicerAudioProcessor::dice(bool files,bool values){captureGeneration();for(int s=0;s<4;++s){if(state.getRawParameterValue(id(s,"lock"))->load()>.5f)continue;if(files)loadRandomSampleFromFolder(s,sampleFolderForSlot(s),slots[(size_t)s].file);if(values)for(auto name:{"gain","pitch","start","shift","fade"}){auto* p=state.getParameter(id(s,name));auto amount=state.getRawParameterValue("random."+juce::String(juce::String(name)=="gain"?"volume":name))->load();p->setValueNotifyingHost(juce::jlimit(0.f,1.f,p->getValue()+(uiRandom.nextFloat()*2-1)*amount));}clampStartFade(s);}}

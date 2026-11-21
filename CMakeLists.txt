@@ -42,6 +42,7 @@ target_sources(SampleDicer PRIVATE
   Source/PluginProcessor.cpp Source/PluginProcessor.h
   Source/PluginEditor.cpp Source/PluginEditor.h
   Source/Engine/DicerEngine.cpp Source/Engine/DicerEngine.h Source/Engine/EngineTypes.h
+  Source/Engine/ResamplingVoice.cpp Source/Engine/ResamplingVoice.h
   Source/Database/SampleDatabase.cpp Source/Database/SampleDatabase.h
   Source/Database/SampleScanner.cpp Source/Database/SampleScanner.h
   Source/UI/SampleBrowserModalComponent.cpp Source/UI/SampleBrowserModalComponent.h)
@@ -92,9 +93,12 @@ if(SAMPLEDICER_BUILD_TESTS AND BUILD_TESTING)
   target_sources(SampleDicerTests PRIVATE
     Tests/Main.cpp
     Tests/EngineTimingTests.cpp
+    Tests/ResamplingTests.cpp
     Source/Engine/DicerEngine.cpp
     Source/Engine/DicerEngine.h
-    Source/Engine/EngineTypes.h)
+    Source/Engine/EngineTypes.h
+    Source/Engine/ResamplingVoice.cpp
+    Source/Engine/ResamplingVoice.h)
   target_include_directories(SampleDicerTests PRIVATE Source)
   target_compile_definitions(SampleDicerTests PRIVATE
     JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_STANDALONE_APPLICATION=1 JUCE_UNIT_TESTS=1)
@@ -103,4 +107,5 @@ if(SAMPLEDICER_BUILD_TESTS AND BUILD_TESTING)
     juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
 
   add_test(NAME EngineTiming COMMAND SampleDicerTests --suite EngineTiming)
+  add_test(NAME Resampling COMMAND SampleDicerTests --suite Resampling)
 endif()

@@ -6,6 +6,7 @@ void DicerEngine::prepare(const EngineConfig& config)
 {
     hostRate = config.sampleRate > 0.0 ? config.sampleRate : 44100.0;
     maxBlock = juce::jmax(1, config.maxBlockSize);
+    ResamplingVoice::initialiseTables();
     masterEnvelope.setSampleRate(hostRate);
     reset();
 }
@@ -295,6 +296,7 @@ void DicerEngine::triggerAll(const ParameterSnapshot& parameters, float velocity
         if (parameters.global.keytrack)
             voice.pitch += static_cast<float>(midiNote - 60);
 
+        voice.resampler.prepare(slot.sourceRate, hostRate, static_cast<double>(voice.pitch));
         voice.position = -1.0;
         voice.delay = 0;
         voice.velocity = velocity;
@@ -336,7 +338,6 @@ void DicerEngine::renderVoices(juce::AudioBuffer<float>& output,
             }
 
             const auto hardEnd = juce::jmin(voice.fade, parameters.slots[static_cast<size_t>(slotIndex)].fade);
-            const auto step = slot.sourceRate / hostRate * std::pow(2.0, voice.pitch / 12.0);
             const auto gain = juce::Decibels::decibelsToGain(voice.gainDb);
             const auto startPosition = static_cast<double>(voice.start) * static_cast<double>(sampleCount);
             const auto fadeEnd = static_cast<double>(hardEnd) * static_cast<double>(sampleCount);
@@ -348,6 +349,7 @@ void DicerEngine::renderVoices(juce::AudioBuffer<float>& output,
 
             if (voice.position < 0.0)
             {
+                voice.resampler.reset(startPosition);
                 voice.position = startPosition;
                 voice.delay = juce::roundToInt(voice.shift * 0.001 * hostRate);
             }
@@ -360,8 +362,8 @@ void DicerEngine::renderVoices(juce::AudioBuffer<float>& output,
                     continue;
                 }
 
-                const auto position = static_cast<int>(voice.position);
-                if (position >= sampleCount - 1 || voice.position >= fadeEnd)
+                const auto sourcePosition = voice.resampler.position();
+                if (sourcePosition >= static_cast<double>(sampleCount - 1) || sourcePosition >= fadeEnd)
                 {
                     voice.playing = false;
                     if (static_cast<int>(voiceIndex) == slot.displayVoice)
@@ -369,10 +371,9 @@ void DicerEngine::renderVoices(juce::AudioBuffer<float>& output,
                     break;
                 }
 
-                const auto fraction = static_cast<float>(voice.position - position);
-                const auto fadeInGain = std::pow(juce::jlimit(0.0, 1.0, (voice.position - startPosition) / startFadeSamples),
+                const auto fadeInGain = std::pow(juce::jlimit(0.0, 1.0, (sourcePosition - startPosition) / startFadeSamples),
                                                  startCurveExponent);
-                const auto fadeOutGain = std::pow(juce::jlimit(0.0, 1.0, (fadeEnd - voice.position) / fadeSamples),
+                const auto fadeOutGain = std::pow(juce::jlimit(0.0, 1.0, (fadeEnd - sourcePosition) / fadeSamples),
                                                   fadeCurveExponent);
                 const auto envelopeGain = static_cast<float>(fadeInGain * fadeOutGain);
 
@@ -381,11 +382,12 @@ void DicerEngine::renderVoices(juce::AudioBuffer<float>& output,
                     const auto* data = slot.audio.getReadPointer(
                         juce::jmin(channel, slot.audio.getNumChannels() - 1));
                     output.addSample(channel, i,
-                                     juce::jmap(fraction, data[position], data[position + 1])
+                                     voice.resampler.read(data, sampleCount)
                                          * gain * voice.velocity * envelopeGain);
                 }
 
-                voice.position += step;
+                voice.resampler.advance();
+                voice.position = voice.resampler.position();
             }
 
             if (static_cast<int>(voiceIndex) == slot.displayVoice && voice.playing)

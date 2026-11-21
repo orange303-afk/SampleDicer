@@ -7,6 +7,7 @@
 #include <juce_audio_basics/juce_audio_basics.h>
 
 #include "EngineTypes.h"
+#include "ResamplingVoice.h"
 
 class DicerEngine
 {
@@ -50,6 +51,7 @@ private:
         float fadeCurve = 0.0f;
         uint32_t generation = 0;
         bool playing = false;
+        ResamplingVoice resampler;
     };
 
     struct Slot

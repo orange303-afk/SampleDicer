@@ -58,8 +58,10 @@ private:
   juce::AudioBuffer<float> auditionBuffer;
   double auditionSampleRate = 44100.0;
   std::atomic<float> auditionGain { 0.8f };
-  std::atomic<int> auditionReadPos { -1 };
+  std::atomic<double> auditionPosition { -1.0 };
+  float auditionCurrentGain = 0.0f;
   juce::SpinLock auditionLock;
+  ResamplingVoice auditionVoice;
   std::array<Slot,4> slots; juce::AudioFormatManager formats;
   std::array<RtParameters,4> rtParameters;
   std::atomic<float>* rtVoices{}; std::atomic<float>* rtPte{}; std::atomic<float>* rtKey{}; std::atomic<float>* rtRoundRobin{}; std::atomic<float>* rtBurst{}; std::atomic<float>* rtBurstRate{}; std::atomic<float>* rtGlitchMode{};
