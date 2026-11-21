@@ -1,6 +1,162 @@
 #include "OfflineExporter.h"
 
+#include <juce_audio_formats/juce_audio_formats.h>
+#include <juce_events/juce_events.h>
+
 #include "Engine/DicerEngine.h"
+
+class OfflineExporter::ExportJob final : public juce::ThreadPoolJob
+{
+public:
+    ExportJob(OfflineExporter& ownerToUse,
+              juce::uint64 jobId,
+              Request requestToUse,
+              FileCompletion completionToUse)
+        : juce::ThreadPoolJob("SampleDicerExport"),
+          owner(ownerToUse),
+          id(jobId),
+          request(std::move(requestToUse)),
+          completion(std::move(completionToUse))
+    {
+    }
+
+    JobStatus runJob() override
+    {
+        FileResult result;
+        result.destination = request.destination;
+
+        const auto temp = request.destination.getSiblingFile(
+            "." + request.destination.getFileNameWithoutExtension() + "-"
+            + juce::String(juce::Random::getSystemRandom().nextInt(1000000)) + ".part");
+        temp.deleteFile();
+
+        std::unique_ptr<juce::OutputStream> stream = temp.createOutputStream();
+        if (stream == nullptr)
+        {
+            result.error = "The export file cannot be created in the selected folder.";
+            return finish(result);
+        }
+
+        std::unique_ptr<juce::AudioFormat> format = request.useAiff
+            ? std::unique_ptr<juce::AudioFormat>(new juce::AiffAudioFormat())
+            : std::unique_ptr<juce::AudioFormat>(new juce::WavAudioFormat());
+
+        const auto options = juce::AudioFormatWriterOptions {}
+                                 .withSampleRate(request.snapshot.sampleRate)
+                                 .withNumChannels(2)
+                                 .withBitsPerSample(24);
+        auto writer = format->createWriterFor(stream, options);
+        if (writer == nullptr)
+        {
+            temp.deleteFile();
+            result.error = "The audio writer could not be created.";
+            return finish(result);
+        }
+
+        const auto rendered = render(request.snapshot, [&](const juce::AudioBuffer<float>& block)
+        {
+            if (owner.cancelRequested.load(std::memory_order_acquire) || shouldExit())
+                return false;
+
+            return writer->writeFromAudioSampleBuffer(block, 0, block.getNumSamples());
+        });
+        writer.reset();
+
+        if (! rendered.success)
+        {
+            temp.deleteFile();
+            result.cancelled = rendered.cancelled;
+            result.error = rendered.error;
+            return finish(result);
+        }
+
+        if (request.destination.existsAsFile() && ! request.destination.deleteFile())
+        {
+            temp.deleteFile();
+            result.error = "The existing export file cannot be replaced.";
+            return finish(result);
+        }
+
+        if (! temp.moveFileTo(request.destination))
+        {
+            temp.deleteFile();
+            result.error = "The export file cannot be created in the selected folder.";
+            return finish(result);
+        }
+
+        result.success = true;
+        result.clipped = rendered.clipped;
+        result.error = rendered.clipped ? rendered.error : juce::String {};
+        return finish(result);
+    }
+
+private:
+    JobStatus finish(const FileResult& result)
+    {
+        if (auto callback = completion)
+        {
+            juce::MessageManager::callAsync([callback, result]
+            {
+                callback(result);
+            });
+        }
+
+        owner.activeJob.store(0, std::memory_order_release);
+        owner.cancelRequested.store(false, std::memory_order_release);
+        return jobHasFinished;
+    }
+
+    OfflineExporter& owner;
+    juce::uint64 id;
+    Request request;
+    FileCompletion completion;
+
+    JUCE_DECLARE_NON_COPYABLE(ExportJob)
+};
+
+OfflineExporter::OfflineExporter() = default;
+
+OfflineExporter::~OfflineExporter()
+{
+    shutdown();
+}
+
+juce::uint64 OfflineExporter::start(Request request, FileCompletion completion)
+{
+    if (activeJob.load(std::memory_order_acquire) != 0)
+        return 0;
+
+    const auto id = nextJob.fetch_add(1, std::memory_order_relaxed) + 1;
+    activeJob.store(id, std::memory_order_release);
+    cancelRequested.store(false, std::memory_order_release);
+
+    pool.addJob(new ExportJob(*this, id, std::move(request), std::move(completion)), true);
+    return id;
+}
+
+void OfflineExporter::cancel(juce::uint64 jobId)
+{
+    const auto current = activeJob.load(std::memory_order_acquire);
+    if (current != 0 && (jobId == 0 || jobId == current))
+        cancelRequested.store(true, std::memory_order_release);
+}
+
+bool OfflineExporter::isRunning() const noexcept
+{
+    return activeJob.load(std::memory_order_acquire) != 0;
+}
+
+juce::uint64 OfflineExporter::activeJobId() const noexcept
+{
+    return activeJob.load(std::memory_order_acquire);
+}
+
+void OfflineExporter::shutdown()
+{
+    cancelRequested.store(true, std::memory_order_release);
+    pool.removeAllJobs(true, 10000);
+    activeJob.store(0, std::memory_order_release);
+}
 
 OfflineExporter::Result OfflineExporter::render(const RenderSnapshot& snapshot, const BlockSink& sink)
 {
@@ -18,9 +174,9 @@ OfflineExporter::Result OfflineExporter::render(const RenderSnapshot& snapshot, 
         return result;
     }
 
-    DicerEngine engine;
-    engine.prepare({ snapshot.sampleRate, blockSize, 2 });
-    engine.setRandomSeed(snapshot.seed);
+    auto engine = std::make_unique<DicerEngine>();
+    engine->prepare({ snapshot.sampleRate, blockSize, 2 });
+    engine->setRandomSeed(snapshot.seed);
 
     auto parameters = snapshot.parameters;
     parameters.global.burst = false;
@@ -28,7 +184,7 @@ OfflineExporter::Result OfflineExporter::render(const RenderSnapshot& snapshot, 
     for (int slot = 0; slot < 4; ++slot)
         if (const auto& sample = snapshot.samples[static_cast<size_t>(slot)])
             if (sample->audio.getNumSamples() > 1)
-                engine.setSample(slot, sample->audio, sample->sourceRate);
+                engine->setSample(slot, sample->audio, sample->sourceRate);
 
     const auto maximumSamples = static_cast<juce::int64>(snapshot.sampleRate * maximumSeconds);
     auto noteOffSent = false;
@@ -42,14 +198,14 @@ OfflineExporter::Result OfflineExporter::render(const RenderSnapshot& snapshot, 
         const auto remaining = static_cast<int>(juce::jmin<juce::int64>(
             blockSize, maximumSamples - result.renderedSamples));
 
-        if (processedAnyBlock && ! noteOffSent && ! engine.hasActiveVoices())
+        if (processedAnyBlock && ! noteOffSent && ! engine->hasActiveVoices())
         {
             midi.addEvent(juce::MidiMessage::noteOff(1, triggerNote), 0);
             noteOffSent = true;
         }
 
         juce::AudioBuffer<float> block(2, remaining);
-        engine.process(block, midi, parameters);
+        engine->process(block, midi, parameters);
         midi.clear();
 
         result.peak = juce::jmax(result.peak, block.getMagnitude(0, remaining));
@@ -63,11 +219,11 @@ OfflineExporter::Result OfflineExporter::render(const RenderSnapshot& snapshot, 
             return result;
         }
 
-        if (noteOffSent && ! engine.hasActiveOutput())
+        if (noteOffSent && ! engine->hasActiveOutput())
             break;
     }
 
-    if (engine.hasActiveOutput())
+    if (engine->hasActiveOutput())
     {
         result.error = "The rendered sound is longer than the 600 second export limit.";
         return result;

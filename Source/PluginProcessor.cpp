@@ -88,13 +88,44 @@ juce::String SampleDicerAudioProcessor::missingSamplePath(int s)const{return juc
 bool SampleDicerAudioProcessor::locateMissingSample(int s,const juce::File& f){if(!juce::isPositiveAndBelow(s,4)||!f.existsAsFile())return false;slots[(size_t)s].missingPath.clear();return loadSample(s,f);}
 juce::File SampleDicerAudioProcessor::sampleFile(int s)const{return juce::isPositiveAndBelow(s,4)?slots[s].file:juce::File{};}
 float SampleDicerAudioProcessor::playheadPosition(int s)const{return juce::isPositiveAndBelow(s,4)?engine.playheadPosition(s):-1.f;}
-bool SampleDicerAudioProcessor::renderCurrentSoundToFile(const juce::File& destination, bool useAiff,
-                                                          juce::String& errorMessage)
+RenderSnapshot SampleDicerAudioProcessor::buildRenderSnapshot()
 {
   const auto seed=static_cast<uint32_t>(uiRandom.nextInt());
   auto snapshot=engine.captureRenderSnapshot(parameterSnapshot(),hostRate>0.0?hostRate:44100.0,seed);
   for(int slot=0;slot<4;++slot)
     if(!isSlotAudible(slot))snapshot.samples[(size_t)slot].reset();
+  return snapshot;
+}
+juce::uint64 SampleDicerAudioProcessor::startQuickExport(const juce::File& destination,bool useAiff,
+                                                         std::function<void(const OfflineExporter::FileResult&)> completion)
+{
+  auto snapshot=buildRenderSnapshot();
+  if(!snapshot.hasAnySample())
+  {
+    OfflineExporter::FileResult result;
+    result.destination=destination;
+    result.error="Load at least one sample before exporting.";
+    if(completion)juce::MessageManager::callAsync([completion,result]{completion(result);});
+    return 0;
+  }
+  OfflineExporter::Request request;
+  request.snapshot=std::move(snapshot);
+  request.destination=destination;
+  request.useAiff=useAiff;
+  return exporter.start(std::move(request),std::move(completion));
+}
+void SampleDicerAudioProcessor::cancelQuickExport(juce::uint64 jobId)
+{
+  exporter.cancel(jobId);
+}
+bool SampleDicerAudioProcessor::isExporting() const noexcept
+{
+  return exporter.isRunning();
+}
+bool SampleDicerAudioProcessor::renderCurrentSoundToFile(const juce::File& destination, bool useAiff,
+                                                          juce::String& errorMessage)
+{
+  auto snapshot=buildRenderSnapshot();
   if(!snapshot.hasAnySample()){errorMessage="Load at least one sample before exporting.";return false;}
 
   const auto temp=destination.getSiblingFile("."+destination.getFileNameWithoutExtension()+"-"+juce::String(juce::Random::getSystemRandom().nextInt(1000000))+".part");

@@ -4,6 +4,7 @@
 #include "Engine/EngineTypes.h"
 #include "Services/SampleLoader.h"
 #include "Services/StateCodec.h"
+#include "Services/OfflineExporter.h"
 
 class SampleDicerAudioProcessor : public juce::AudioProcessor,
                                   private juce::AudioProcessorValueTreeState::Listener,
@@ -38,6 +39,10 @@ public:
   float getAuditionGain() const noexcept;
   float playheadPosition(int) const;
   bool renderCurrentSoundToFile(const juce::File&, bool useAiff, juce::String& errorMessage);
+  juce::uint64 startQuickExport(const juce::File& destination, bool useAiff,
+                                std::function<void(const OfflineExporter::FileResult&)> completion);
+  void cancelQuickExport(juce::uint64 jobId);
+  bool isExporting() const noexcept;
   uint32_t glitchVisualGeneration() const noexcept { return engine.glitchVisualGeneration(); }
   void dice(bool files=true,bool values=true); bool diceSlot(int slot); juce::AudioProcessorValueTreeState state;
   void requestRandomizeAction(RandomizeAction action);
@@ -51,6 +56,7 @@ private:
   static const char* actionParameterId(int index) noexcept;
   juce::String id(int,const juce::String&) const;
   ParameterSnapshot parameterSnapshot() const;
+  RenderSnapshot buildRenderSnapshot();
   void parameterChanged(const juce::String& parameterId, float newValue) override;
   void handleAsyncUpdate() override;
   void handleLoadCompletion(const SampleLoader::Completion& completion);
@@ -62,6 +68,7 @@ private:
   void clampStartFade(int slot);
   DicerEngine engine;
   SampleLoader sampleLoader;
+  OfflineExporter exporter;
   std::array<Slot,4> slots; juce::AudioFormatManager formats;
   std::array<RtParameters,4> rtParameters;
   std::atomic<float>* rtVoices{}; std::atomic<float>* rtPte{}; std::atomic<float>* rtKey{}; std::atomic<float>* rtRoundRobin{}; std::atomic<float>* rtBurst{}; std::atomic<float>* rtBurstRate{}; std::atomic<float>* rtGlitchMode{};

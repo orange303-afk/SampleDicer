@@ -271,6 +271,8 @@ private:
     uint32_t glitchVisualSeed = 0;
     int glitchFlashFrames = 0;
     int exportStatusFrames = 0;
+    bool exportRunning = false;
+    juce::uint64 activeExportJob = 0;
     bool glitchVisualActive = false;
     bool glitchModeWasEnabled = false;
     sampledicer::SampleBrowserModalComponent sampleBrowserModal;

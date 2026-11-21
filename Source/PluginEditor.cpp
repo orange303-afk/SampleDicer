@@ -1562,6 +1562,12 @@ SampleDicerAudioProcessorEditor::~SampleDicerAudioProcessorEditor()
 
 void SampleDicerAudioProcessorEditor::quickExport()
 {
+    if (processor.isExporting())
+    {
+        processor.cancelQuickExport(activeExportJob);
+        quickExportButton.setButtonText("CANCELLING...");
+        return;
+    }
     bool hasSample = false;
     for (int slot = 0; slot < 4; ++slot) hasSample = hasSample || processor.sampleFile(slot).existsAsFile();
     if (!hasSample)
@@ -1632,17 +1638,39 @@ void SampleDicerAudioProcessorEditor::exportToConfiguredDirectory()
         destination = folder.getChildFile(stem + extension);
         if (!destination.exists()) break;
     }
-    juce::String error;
-    if (!processor.renderCurrentSoundToFile(destination, format == "aif", error))
+    exportRunning = true;
+    quickExportButton.setButtonText("CANCEL EXPORT");
+    quickExportButton.setTooltip("Click again to cancel the export");
+    activeExportJob = processor.startQuickExport(destination, format == "aif",
+        [safeEditor = juce::Component::SafePointer<SampleDicerAudioProcessorEditor>(this), number]
+        (const OfflineExporter::FileResult& result)
+        {
+            if (safeEditor == nullptr) return;
+            auto& editor = *safeEditor;
+            editor.exportRunning = false;
+            editor.activeExportJob = 0;
+            editor.quickExportButton.setButtonText("QUICK EXPORT");
+            editor.quickExportButton.setTooltip("Render the current four-slot sound to the configured export folder");
+            if (! result.success)
+            {
+                if (! result.cancelled && result.error.isNotEmpty())
+                    juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon, "Quick Export", result.error);
+                return;
+            }
+            juce::PropertiesFile completedSettings(updateSettingsOptions());
+            completedSettings.setValue("exportNextNumber", number + 1);
+            completedSettings.saveIfNeeded();
+            editor.quickExportButton.setButtonText("EXPORTED \xe2\x9c\x93");
+            editor.quickExportButton.setTooltip(result.destination.getFullPathName());
+            editor.exportStatusFrames = 90;
+            if (result.clipped)
+                juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon, "Quick Export", result.error);
+        });
+    if (activeExportJob == 0)
     {
-        juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon, "Quick Export", error);
-        return;
+        exportRunning = false;
+        quickExportButton.setButtonText("QUICK EXPORT");
     }
-    settings.setValue("exportNextNumber", number + 1);
-    settings.saveIfNeeded();
-    quickExportButton.setButtonText("EXPORTED \xe2\x9c\x93");
-    quickExportButton.setTooltip(destination.getFullPathName());
-    exportStatusFrames = 90;
 }
 
 void SampleDicerAudioProcessorEditor::showOptions()
@@ -1948,6 +1976,11 @@ void SampleDicerAudioProcessorEditor::timerCallback()
     {
         quickExportButton.setButtonText("QUICK EXPORT");
         quickExportButton.setTooltip("Render the current four-slot sound to the configured export folder");
+    }
+    if (exportStatusFrames == 0 && processor.isExporting() != exportRunning)
+    {
+        exportRunning = processor.isExporting();
+        quickExportButton.setButtonText(exportRunning ? "CANCEL EXPORT" : "QUICK EXPORT");
     }
     const auto glitchEnabled = processor.state.getRawParameterValue("global.glitchMode")->load() > 0.5f;
     if (glitchEnabled != glitchModeWasEnabled)

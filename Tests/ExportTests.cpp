@@ -1,4 +1,6 @@
 #include <juce_audio_basics/juce_audio_basics.h>
+#include <juce_audio_formats/juce_audio_formats.h>
+#include <juce_events/juce_events.h>
 
 #include "Engine/DicerEngine.h"
 #include "Engine/RenderTypes.h"
@@ -70,6 +72,37 @@ OfflineExporter::Result renderSnapshot(const RenderSnapshot& snapshot, std::vect
 }
 } // namespace
 
+namespace
+{
+bool runExportJob(OfflineExporter& exporter,
+                  OfflineExporter::Request request,
+                  OfflineExporter::FileResult& result,
+                  int timeoutMs = 10000)
+{
+    auto done = false;
+    exporter.start(std::move(request), [&](const OfflineExporter::FileResult& finished)
+    {
+        result = finished;
+        done = true;
+    });
+
+    const auto start = juce::Time::currentTimeMillis();
+    while (juce::Time::currentTimeMillis() - start < timeoutMs)
+    {
+        juce::MessageManager::getInstance()->runDispatchLoopUntil(5);
+        if (done)
+            return true;
+    }
+
+    return done;
+}
+
+juce::String readFileText(const juce::File& file)
+{
+    return file.loadFileAsString();
+}
+} // namespace
+
 class ExportTests final : public juce::UnitTest
 {
 public:
@@ -83,6 +116,11 @@ public:
         testSingleTriggerIgnoresBurst();
         testSnapshotIsStableDuringLoad();
         testDurationLimitIsReported();
+        testCancelLeavesDestinationUntouched();
+        testDiskWriteFailureIsReported();
+        testExistingFileIsPreservedOnFailure();
+        testClippingIsReported();
+        testPcmFormatIs24BitStereo();
     }
 
 private:
@@ -229,6 +267,139 @@ private:
 
         const auto peak = result.peak;
         expect(std::abs(peak - 0.2f) < 0.02f);
+    }
+
+
+    void testCancelLeavesDestinationUntouched()
+    {
+        beginTest("Cancelling an export leaves the existing destination untouched");
+
+        juce::TemporaryFile directory;
+        const auto folder = directory.getFile();
+        folder.createDirectory();
+        const auto destination = folder.getChildFile("cancelled.wav");
+        destination.replaceWithText("PRESERVE");
+
+        auto parameters = makeParameters();
+        parameters.global.masterReleaseMs = 1000000.0f;
+
+        OfflineExporter exporter;
+        OfflineExporter::Request request;
+        request.snapshot = makeSnapshot(0.5f, 48000, parameters);
+        request.destination = destination;
+
+        OfflineExporter::FileResult result;
+        auto done = false;
+        exporter.start(std::move(request), [&](const OfflineExporter::FileResult& finished)
+        {
+            result = finished;
+            done = true;
+        });
+
+        juce::Thread::sleep(20);
+        exporter.cancel(exporter.activeJobId());
+
+        const auto start = juce::Time::currentTimeMillis();
+        while (! done && juce::Time::currentTimeMillis() - start < 10000)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil(5);
+
+        expect(done);
+        expect(result.cancelled);
+        expectEquals(readFileText(destination), juce::String("PRESERVE"));
+    }
+
+    void testDiskWriteFailureIsReported()
+    {
+        beginTest("An unwritable destination reports an error");
+
+        juce::TemporaryFile directory;
+        const auto folder = directory.getFile();
+        folder.createDirectory();
+        const auto destination = folder.getChildFile("missing-folder").getChildFile("out.wav");
+
+        OfflineExporter exporter;
+        OfflineExporter::Request request;
+        request.snapshot = makeSnapshot();
+        request.destination = destination;
+
+        OfflineExporter::FileResult result;
+        expect(runExportJob(exporter, std::move(request), result));
+        expect(! result.success);
+        expect(result.error.isNotEmpty());
+    }
+
+    void testExistingFileIsPreservedOnFailure()
+    {
+        beginTest("A failing export does not delete an existing file");
+
+        juce::TemporaryFile directory;
+        const auto folder = directory.getFile();
+        folder.createDirectory();
+        const auto destination = folder.getChildFile("existing.wav");
+        destination.replaceWithText("KEEP");
+
+        OfflineExporter exporter;
+        OfflineExporter::Request request;
+        request.snapshot = RenderSnapshot {};
+        request.snapshot.sampleRate = testSampleRate;
+        request.destination = destination;
+
+        OfflineExporter::FileResult result;
+        expect(runExportJob(exporter, std::move(request), result));
+        expect(! result.success);
+        expectEquals(readFileText(destination), juce::String("KEEP"));
+    }
+
+    void testClippingIsReported()
+    {
+        beginTest("A clipped export succeeds but reports clipping");
+
+        juce::TemporaryFile directory;
+        const auto folder = directory.getFile();
+        folder.createDirectory();
+        const auto destination = folder.getChildFile("clipped.wav");
+
+        OfflineExporter exporter;
+        OfflineExporter::Request request;
+        request.snapshot = makeSnapshot(2.0f, 4800);
+        request.destination = destination;
+
+        OfflineExporter::FileResult result;
+        expect(runExportJob(exporter, std::move(request), result));
+        expect(result.success);
+        expect(result.clipped);
+        expect(result.error.contains("0 dBFS"));
+        expect(destination.existsAsFile());
+    }
+
+    void testPcmFormatIs24BitStereo()
+    {
+        beginTest("Exported PCM is stereo 24-bit at the render sample rate");
+
+        juce::TemporaryFile directory;
+        const auto folder = directory.getFile();
+        folder.createDirectory();
+        const auto destination = folder.getChildFile("format.wav");
+
+        OfflineExporter exporter;
+        OfflineExporter::Request request;
+        request.snapshot = makeSnapshot(0.3f, 4800);
+        request.destination = destination;
+
+        OfflineExporter::FileResult result;
+        expect(runExportJob(exporter, std::move(request), result));
+        expect(result.success);
+
+        juce::AudioFormatManager formats;
+        formats.registerBasicFormats();
+        std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(destination));
+        expect(reader != nullptr);
+        if (reader == nullptr)
+            return;
+
+        expectEquals(static_cast<int>(reader->numChannels), 2);
+        expectEquals(static_cast<int>(reader->bitsPerSample), 24);
+        expect(std::abs(reader->sampleRate - testSampleRate) < 0.5);
     }
 
     void testDurationLimitIsReported()
