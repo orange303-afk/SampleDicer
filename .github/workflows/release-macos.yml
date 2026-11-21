@@ -1,0 +1,99 @@
+name: Release macOS
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+jobs:
+  signed-macos:
+    runs-on: macos-14
+    env:
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+      DEVELOPER_ID_APPLICATION: ${{ secrets.DEVELOPER_ID_APPLICATION }}
+      DEVELOPER_ID_INSTALLER: ${{ secrets.DEVELOPER_ID_INSTALLER }}
+      CERTIFICATE_P12_BASE64: ${{ secrets.CERTIFICATE_P12_BASE64 }}
+      CERTIFICATE_PASSWORD: ${{ secrets.CERTIFICATE_PASSWORD }}
+      KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+
+    steps:
+      - name: Check out source and JUCE
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Import Developer ID certificates
+        run: |
+          if [ -z "$CERTIFICATE_P12_BASE64" ]; then
+            echo "Signing certificates are not configured; publishing is not possible." >&2
+            exit 1
+          fi
+          KEYCHAIN="$RUNNER_TEMP/build.keychain-db"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          echo "$CERTIFICATE_P12_BASE64" | base64 --decode > "$RUNNER_TEMP/certificates.p12"
+          security import "$RUNNER_TEMP/certificates.p12" -k "$KEYCHAIN" -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security list-keychains -d user -s "$KEYCHAIN" login.keychain-db
+
+      - name: Configure universal release
+        run: >
+          cmake -S . -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+          -DSAMPLEDICER_BUILD_TESTS=ON
+          -DSAMPLEDICER_INSTALL_AFTER_BUILD=OFF
+
+      - name: Build
+        run: cmake --build build --target SampleDicer_VST3 SampleDicer_AU SampleDicer_Standalone SampleDicerTests
+
+      - name: Test and validate
+        run: |
+          ctest --test-dir build --output-on-failure
+          rm -rf "$HOME/Library/Audio/Plug-Ins/Components/Sample Dicer.component"
+          mkdir -p "$HOME/Library/Audio/Plug-Ins/Components"
+          cp -R "build/SampleDicer_artefacts/Release/AU/Sample Dicer.component" "$HOME/Library/Audio/Plug-Ins/Components/"
+          auval -v aumu Sdcr SmDc
+
+      - name: Sign bundles
+        run: |
+          for bundle in \
+            "build/SampleDicer_artefacts/Release/VST3/Sample Dicer.vst3" \
+            "build/SampleDicer_artefacts/Release/AU/Sample Dicer.component" \
+            "build/SampleDicer_artefacts/Release/Standalone/Sample Dicer.app"; do
+            codesign --force --options runtime --timestamp --sign "$DEVELOPER_ID_APPLICATION" "$bundle"
+            codesign --verify --deep --strict --verbose=2 "$bundle"
+          done
+
+      - name: Build signed installer
+        run: |
+          scripts/build_pkg.sh
+          version="$(grep -E 'project\(SampleDicer VERSION' CMakeLists.txt | sed -E 's/.*VERSION ([0-9.]+).*/\1/')"
+          pkg="release/$version/Sample-Dicer-$version-macOS-Universal.pkg"
+          productsign --sign "$DEVELOPER_ID_INSTALLER" "$pkg" "$pkg.signed"
+          mv "$pkg.signed" "$pkg"
+          pkgutil --check-signature "$pkg"
+          echo "PKG=$pkg" >> "$GITHUB_ENV"
+
+      - name: Notarize and staple
+        run: |
+          xcrun notarytool submit "$PKG" \
+            --apple-id "$APPLE_ID" \
+            --team-id "$APPLE_TEAM_ID" \
+            --password "$APPLE_APP_PASSWORD" \
+            --wait
+          xcrun stapler staple "$PKG"
+          xcrun stapler validate "$PKG"
+
+      - name: Verify Gatekeeper assessment
+        run: spctl --assess --type install --verbose=2 "$PKG"
+
+      - name: Upload release package
+        uses: actions/upload-artifact@v4
+        with:
+          name: Sample-Dicer-macOS-Universal
+          path: release/**/*.pkg

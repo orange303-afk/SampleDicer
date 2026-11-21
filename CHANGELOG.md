@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased — stabilization
+
+- MIDI notes and Burst repeats now render at their exact sample positions instead of block boundaries
+- Sample decoding, buffer replacement and audition run outside the audio thread; replacing a sample no longer drops audio from the other layers
+- Missing or empty sample paths restore as Missing/empty instead of replaying the previous project's audio, with a click-to-locate action
+- Quick Export uses the same engine as playback, runs asynchronously, can be cancelled and never deletes an existing file before a successful render
+- Band-limited resampling keeps fractional playback positions for slots and audition
+- Rescanning the sample library commits atomically; cancelling a scan keeps the previous index
+- Sample search runs off the message thread with debounce and literal wildcard matching
+- VST3 bundles now include moduleinfo.json so hosts and pluginval detect the plug-in
+- Automated CTest suite and macOS/Windows validation workflows including pluginval and auval
+
 ## 1.5.3 — 2026-07-27
 
 - Per-slot Mute and Solo controls for faster layer balancing

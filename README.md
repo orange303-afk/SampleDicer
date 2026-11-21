@@ -63,7 +63,9 @@ cmake -S . -B build -G Xcode
 cmake --build build --config Release
 ```
 
-The plug-ins are created below `build/SampleDicer_artefacts/Release/`. Release builds of the VST3 target are also copied automatically to `/Library/Audio/Plug-Ins/VST3/` on macOS.
+The plug-ins are created below `build/SampleDicer_artefacts/Release/`. Copying a Release VST3 to `/Library/Audio/Plug-Ins/VST3/` is opt-in: configure with `-DSAMPLEDICER_INSTALL_AFTER_BUILD=ON` for local installs.
+
+Unit tests are off by default. Configure with `-DSAMPLEDICER_BUILD_TESTS=ON` and run `ctest --test-dir build -C Release --output-on-failure`.
 
 ## Downloads
 
