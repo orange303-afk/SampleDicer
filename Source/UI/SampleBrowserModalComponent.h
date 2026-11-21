@@ -80,7 +80,8 @@ public:
 
 class SampleBrowserModalComponent : public juce::Component,
                                     public SampleScanner::Listener,
-                                    public juce::DragAndDropContainer
+                                    public juce::DragAndDropContainer,
+                                    private juce::Timer
 {
 public:
     SampleBrowserModalComponent();
@@ -124,6 +125,10 @@ private:
     void refreshFolders(const juce::String& folderPath);
     void refreshFiles(const juce::String& folderPath);
     void performSearch(const juce::String& query);
+    void timerCallback() override;
+    void applySearchResults(const juce::String& query,
+                            juce::uint64 request,
+                            std::vector<FileRecord> results);
 
     void navigateToFolder(const juce::String& folderPath);
     void navigateToParent();
@@ -144,6 +149,8 @@ private:
     juce::Label titleLabel;
     juce::TextButton closeButton { "X" };
     juce::TextEditor searchBox;
+    juce::ThreadPool searchPool { 1 };
+    std::atomic<juce::uint64> searchRequest { 0 };
     juce::Label scannerStatusLabel;
     juce::TextButton cancelScanButton { "STOP" };
 

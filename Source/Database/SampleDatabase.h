@@ -46,6 +46,7 @@ public:
     static SampleDatabase& getInstance();
 
     SampleDatabase();
+    explicit SampleDatabase(const juce::File& databaseFile);
     ~SampleDatabase();
 
     bool open();
@@ -81,6 +82,13 @@ public:
     bool insertFile(int rootId, const juce::String& folderPath, const juce::String& filePath, const juce::String& name, const juce::String& ext, int64_t size, int64_t modTime);
     void updateRootStats(int rootId, int totalFiles, int totalFolders, int64_t lastScanned);
 
+    bool publishScan(int rootId,
+                     const std::vector<FolderRecord>& folders,
+                     const std::vector<FileRecord>& files,
+                     int totalFiles,
+                     int totalFolders,
+                     int64_t lastScanned);
+
     bool exportDatabase(const juce::File& destinationFile);
     juce::File getDatabaseFile() const;
 
@@ -91,6 +99,7 @@ private:
     bool createTables();
 
     sqlite3* db = nullptr;
+    juce::File databaseFileOverride;
     mutable juce::CriticalSection lock;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(SampleDatabase)

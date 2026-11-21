@@ -104,6 +104,7 @@ if(SAMPLEDICER_BUILD_TESTS AND BUILD_TESTING)
     Tests/SampleExchangeTests.cpp
     Tests/StateRestoreTests.cpp
     Tests/ExportTests.cpp
+    Tests/DatabaseScanTests.cpp
     Source/PluginProcessor.cpp Source/PluginProcessor.h
     Source/PluginEditor.cpp Source/PluginEditor.h
     Source/Engine/DicerEngine.cpp
@@ -138,4 +139,5 @@ if(SAMPLEDICER_BUILD_TESTS AND BUILD_TESTING)
   add_test(NAME SampleExchange COMMAND SampleDicerTests --suite SampleExchange)
   add_test(NAME StateRestore COMMAND SampleDicerTests --suite StateRestore)
   add_test(NAME Export COMMAND SampleDicerTests --suite Export)
+  add_test(NAME DatabaseScan COMMAND SampleDicerTests --suite DatabaseScan)
 endif()

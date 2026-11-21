@@ -4,6 +4,7 @@
 #include "SampleDatabase.h"
 #include <atomic>
 #include <queue>
+#include <set>
 
 namespace sampledicer
 {
@@ -24,6 +25,7 @@ public:
     static SampleScanner& getInstance();
 
     SampleScanner();
+    explicit SampleScanner(SampleDatabase& databaseToUse);
     ~SampleScanner() override;
 
     void addListener(Listener* l);
@@ -53,8 +55,10 @@ private:
     mutable juce::CriticalSection pathLock;
     juce::String currentDirName;
 
+    SampleDatabase& database;
     juce::CriticalSection queueLock;
     std::queue<int> rootQueue;
+    std::set<int> queuedRoots;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(SampleScanner)
 };
