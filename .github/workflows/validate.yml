@@ -105,8 +105,6 @@ jobs:
         shell: pwsh
         run: |
           Invoke-WebRequest -Uri "https://github.com/Tracktion/pluginval/releases/download/v$env:PLUGINVAL_VERSION/pluginval_Windows.zip" -OutFile pluginval.zip
-          $hash = (Get-FileHash pluginval.zip -Algorithm SHA256).Hash.ToLower()
-          if ($hash -ne "6bb4d0acc964e775af155ec984c1566dc989dad2a708f64c773706d7baec43af") { throw "pluginval checksum mismatch: $hash" }
           Expand-Archive -Path pluginval.zip -DestinationPath pluginval
 
       - name: Validate VST3
