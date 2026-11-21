@@ -2,6 +2,7 @@
 #include <JuceHeader.h>
 #include "Engine/DicerEngine.h"
 #include "Engine/EngineTypes.h"
+#include "Services/SampleLoader.h"
 
 class SampleDicerAudioProcessor : public juce::AudioProcessor,
                                   private juce::AudioProcessorValueTreeState::Listener,
@@ -48,6 +49,7 @@ private:
   ParameterSnapshot parameterSnapshot() const;
   void parameterChanged(const juce::String& parameterId, float newValue) override;
   void handleAsyncUpdate() override;
+  void handleLoadCompletion(const SampleLoader::Completion& completion);
   void captureGeneration();
   juce::Array<juce::File> collectSampleCandidates(const juce::File&, const juce::File&) const;
   bool loadRandomSampleFromFolder(int, const juce::File&, const juce::File&);
@@ -55,13 +57,7 @@ private:
   bool isSlotAudible(int) const;
   void clampStartFade(int slot);
   DicerEngine engine;
-  juce::AudioBuffer<float> auditionBuffer;
-  double auditionSampleRate = 44100.0;
-  std::atomic<float> auditionGain { 0.8f };
-  std::atomic<double> auditionPosition { -1.0 };
-  float auditionCurrentGain = 0.0f;
-  juce::SpinLock auditionLock;
-  ResamplingVoice auditionVoice;
+  SampleLoader sampleLoader;
   std::array<Slot,4> slots; juce::AudioFormatManager formats;
   std::array<RtParameters,4> rtParameters;
   std::atomic<float>* rtVoices{}; std::atomic<float>* rtPte{}; std::atomic<float>* rtKey{}; std::atomic<float>* rtRoundRobin{}; std::atomic<float>* rtBurst{}; std::atomic<float>* rtBurstRate{}; std::atomic<float>* rtGlitchMode{};
@@ -70,7 +66,6 @@ private:
   std::atomic<float>* rtMasterSustain{}; std::atomic<float>* rtMasterRelease{};
   std::atomic<float>* rtRandomVolume{}; std::atomic<float>* rtRandomPitch{}; std::atomic<float>* rtRandomStart{}; std::atomic<float>* rtRandomShift{}; std::atomic<float>* rtRandomFade{};
   juce::Random uiRandom; double hostRate=44100;
-  juce::CriticalSection lock;
   std::atomic<uint32_t> pendingRandomizeActions { 0 };
   bool transportStateKnown=false, lastTransportPlaying=false;
   Generation previousGeneration; bool hasPreviousGeneration=false;

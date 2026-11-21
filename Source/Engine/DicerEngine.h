@@ -8,6 +8,7 @@
 
 #include "EngineTypes.h"
 #include "ResamplingVoice.h"
+#include "SampleExchange.h"
 
 class DicerEngine
 {
@@ -26,10 +27,20 @@ public:
     void setSample(int slot, juce::AudioBuffer<float> audio, double sourceRate);
     void clearSample(int slot) noexcept;
     bool hasSample(int slot) const noexcept;
+    bool hasPublishedSample(int slot) const;
     uint32_t sampleGeneration(int slot) const noexcept;
     float playheadPosition(int slot) const noexcept;
     void copySample(int slot, juce::AudioBuffer<float>& destination, double& sourceRate) const;
     void stopAllVoices() noexcept;
+
+    void startAuditionSample(SampleData&& data);
+    void stopAudition() noexcept;
+    void setAuditionGain(float gain) noexcept;
+    bool isAuditioning() const noexcept;
+    float getAuditionGain() const noexcept;
+
+    SampleExchange& sampleExchange() noexcept { return exchange; }
+    void reclaimSamples();
 
     uint32_t glitchVisualGeneration() const noexcept;
     uint64_t triggeredNoteCount() const noexcept;
@@ -51,24 +62,27 @@ private:
         float fadeCurve = 0.0f;
         uint32_t generation = 0;
         bool playing = false;
+        const SampleData* data = nullptr;
+        int dataIndex = -1;
+        bool retiring = false;
+        int retireRemaining = 0;
+        int retireTotal = 0;
         ResamplingVoice resampler;
     };
 
     struct Slot
     {
-        juce::AudioBuffer<float> audio;
-        double sourceRate = 44100.0;
         std::array<Voice, 16> voices;
         int nextVoice = 0;
         int displayVoice = -1;
         std::atomic<float> displayPosition { -1.0f };
-        std::atomic<bool> sampleReady { false };
-        std::atomic<uint32_t> sampleGeneration { 0 };
     };
 
     bool isSlotAudible(const ParameterSnapshot& parameters, int slot) const noexcept;
     bool anySlotSolo(const ParameterSnapshot& parameters) const noexcept;
     void triggerAll(const ParameterSnapshot& parameters, float velocity, int midiNote) noexcept;
+    void releaseVoice(Voice& voice) noexcept;
+    void renderAudition(juce::AudioBuffer<float>& output) noexcept;
     void renderVoices(juce::AudioBuffer<float>& output,
                       const ParameterSnapshot& parameters) noexcept;
     void renderSegment(juce::AudioBuffer<float>& output,
@@ -87,6 +101,8 @@ private:
     float audioRandom01() noexcept;
 
     std::array<Slot, 4> slots;
+    std::array<SampleExchange::AudioState, SampleExchange::targetCount> sampleStates;
+    SampleExchange exchange;
     juce::ADSR masterEnvelope;
     double hostRate = 44100.0;
     int maxBlock = 512;
@@ -118,6 +134,17 @@ private:
     float glitchFeedback = 0.25f;
     float glitchCrackleChance = 0.001f;
     std::atomic<uint32_t> glitchTriggerGeneration { 0 };
+
+    std::atomic<float> auditionGain { 0.8f };
+    std::atomic<bool> auditionPlaying { false };
+    float auditionCurrentGain = 0.0f;
+    double auditionPosition = -1.0;
+    const SampleData* auditionData = nullptr;
+    int auditionOwnedIndex = -1;
+    bool auditionStopping = false;
+    int auditionFadeRemaining = 0;
+    int auditionFadeTotal = 0;
+    ResamplingVoice auditionVoice;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(DicerEngine)
 };

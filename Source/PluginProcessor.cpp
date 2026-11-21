@@ -3,9 +3,11 @@
 
 SampleDicerAudioProcessor::SampleDicerAudioProcessor()
     : AudioProcessor(BusesProperties().withOutput("Output",juce::AudioChannelSet::stereo(),true)),
-      state(*this,nullptr,"STATE",layout())
+      state(*this,nullptr,"STATE",layout()),
+      sampleLoader(engine.sampleExchange())
 {
   formats.registerBasicFormats();
+  sampleLoader.setFinishedCallback([this]{ triggerAsyncUpdate(); });
   for(int s=0;s<4;++s)
   {
     auto&rt=rtParameters[(size_t)s];
@@ -30,7 +32,7 @@ SampleDicerAudioProcessor::SampleDicerAudioProcessor()
   options.folderName="Ilya Orange/Sample Dicer";options.osxLibrarySubFolder="Application Support";
   settings=std::make_unique<juce::PropertiesFile>(options);
 }
-SampleDicerAudioProcessor::~SampleDicerAudioProcessor(){cancelPendingUpdate();for(int action=0;action<7;++action)state.removeParameterListener(actionParameterId(action),this);if(settings!=nullptr)settings->saveIfNeeded();}
+SampleDicerAudioProcessor::~SampleDicerAudioProcessor(){cancelPendingUpdate();sampleLoader.setFinishedCallback({});for(int action=0;action<7;++action)state.removeParameterListener(actionParameterId(action),this);if(settings!=nullptr)settings->saveIfNeeded();}
 juce::AudioProcessorValueTreeState::ParameterLayout SampleDicerAudioProcessor::layout(){
   std::vector<std::unique_ptr<juce::RangedAudioParameter>> p;
   for(int s=1;s<=4;++s){auto x="slot"+juce::String(s)+".";
@@ -71,10 +73,10 @@ void SampleDicerAudioProcessor::releaseResources(){engine.stopAllVoices();transp
 bool SampleDicerAudioProcessor::isBusesLayoutSupported(const BusesLayout& l)const{return l.getMainOutputChannelSet()==juce::AudioChannelSet::mono()||l.getMainOutputChannelSet()==juce::AudioChannelSet::stereo();}
 juce::String SampleDicerAudioProcessor::id(int s,const juce::String& n)const{return"slot"+juce::String(s+1)+"."+n;}
 bool SampleDicerAudioProcessor::loadSample(int s,const juce::File& f){
-  if(!juce::isPositiveAndBelow(s,4)||!f.existsAsFile())return false; std::unique_ptr<juce::AudioFormatReader> r(formats.createReaderFor(f)); if(!r)return false;
-  juce::AudioBuffer<float> next(juce::jmin(2,(int)r->numChannels),(int)r->lengthInSamples); r->read(&next,0,next.getNumSamples(),0,true,true);
-  const juce::ScopedLock guard(lock);engine.setSample(s,std::move(next),r->sampleRate);slots[(size_t)s].file=f;state.state.setProperty("file"+juce::String(s+1),f.getFullPathName(),nullptr);state.state.setProperty("slotFolder"+juce::String(s+1),f.getParentDirectory().getFullPathName(),nullptr);state.state.setProperty("lastFolder",f.getParentDirectory().getFullPathName(),nullptr);if(settings!=nullptr){settings->setValue("lastFolder",f.getParentDirectory().getFullPathName());settings->saveIfNeeded();}return true;}
-void SampleDicerAudioProcessor::clearSample(int s){if(!juce::isPositiveAndBelow(s,4))return;const juce::ScopedLock guard(lock);engine.clearSample(s);slots[(size_t)s].file=juce::File{};state.state.setProperty("file"+juce::String(s+1),juce::String{},nullptr);}
+  if(!juce::isPositiveAndBelow(s,4)||!f.existsAsFile())return false;
+  sampleLoader.requestLoad(s,f);
+  return true;}
+void SampleDicerAudioProcessor::clearSample(int s){if(!juce::isPositiveAndBelow(s,4))return;engine.clearSample(s);slots[(size_t)s].file=juce::File{};state.state.setProperty("file"+juce::String(s+1),juce::String{},nullptr);}
 bool SampleDicerAudioProcessor::browse(int s,int direction){if(!juce::isPositiveAndBelow(s,4)||!slots[s].file.existsAsFile())return false;juce::Array<juce::File> fs;
   for(auto e:juce::RangedDirectoryIterator(slots[s].file.getParentDirectory(),false,"*.wav;*.aif;*.aiff;*.flac;*.mp3",juce::File::findFiles))fs.add(e.getFile());
   fs.sort();if(fs.isEmpty())return false;auto i=fs.indexOf(slots[s].file);i=(juce::jmax(0,i)+(direction<0?-1:1)+fs.size())%fs.size();return loadSample(s,fs[i]);}
@@ -92,14 +94,11 @@ bool SampleDicerAudioProcessor::renderCurrentSoundToFile(const juce::File& desti
     float startFadeLengthMs=10.0f,fadeLengthMs=10.0f,startFadeCurve=0.0f,fadeCurve=0.0f;
   };
   std::array<RenderSlot,4> renderSlots;
+  for(size_t i=0;i<renderSlots.size();++i)
   {
-    const juce::ScopedLock guard(lock);
-    for(size_t i=0;i<renderSlots.size();++i)
-    {
-      if(!isSlotAudible((int)i))continue;
-      if(!engine.hasSample((int)i))continue;
-      engine.copySample((int)i,renderSlots[i].audio,renderSlots[i].sourceRate);
-    }
+    if(!isSlotAudible((int)i))continue;
+    if(!engine.hasPublishedSample((int)i))continue;
+    engine.copySample((int)i,renderSlots[i].audio,renderSlots[i].sourceRate);
   }
   bool hasAudio=false;
   int outputSamples=0;
@@ -199,56 +198,32 @@ void SampleDicerAudioProcessor::playAuditionSample(const juce::File& file, float
     stopAudition();
     return;
   }
-  std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(file));
-  if (reader == nullptr)
-  {
-    stopAudition();
-    return;
-  }
-  const int numSamples = static_cast<int>(reader->lengthInSamples);
-  if (numSamples <= 0)
-  {
-    stopAudition();
-    return;
-  }
-  const int maxSamples = static_cast<int>(reader->sampleRate * 60.0);
-  const int samplesToRead = juce::jmin(numSamples, maxSamples);
-  juce::AudioBuffer<float> newBuf(static_cast<int>(reader->numChannels), samplesToRead);
-  reader->read(&newBuf, 0, samplesToRead, 0, true, true);
-  const double sr = reader->sampleRate;
-  {
-    const juce::SpinLock::ScopedLockType sl(auditionLock);
-    auditionBuffer = std::move(newBuf);
-    auditionSampleRate = sr > 0.0 ? sr : hostRate;
-    auditionGain.store(gain, std::memory_order_relaxed);
-    auditionVoice.prepare(auditionSampleRate, hostRate, 0.0);
-    auditionVoice.reset(0.0);
-    auditionCurrentGain = 0.0f;
-    auditionPosition.store(0.0, std::memory_order_release);
-  }
+
+  engine.setAuditionGain(gain);
+  sampleLoader.requestAudition(file);
 }
 void SampleDicerAudioProcessor::stopAudition()
 {
-  auditionPosition.store(-1.0, std::memory_order_release);
+  engine.stopAudition();
 }
 bool SampleDicerAudioProcessor::isAuditioning() const noexcept
 {
-  return auditionPosition.load(std::memory_order_acquire) >= 0.0;
+  return engine.isAuditioning();
 }
 void SampleDicerAudioProcessor::setAuditionGain(float gain) noexcept
 {
-  auditionGain.store(juce::jlimit(0.0f, 2.0f, gain), std::memory_order_relaxed);
+  engine.setAuditionGain(gain);
 }
 float SampleDicerAudioProcessor::getAuditionGain() const noexcept
 {
-  return auditionGain.load(std::memory_order_relaxed);
+  return engine.getAuditionGain();
 }
 bool SampleDicerAudioProcessor::loadRandomSampleFromFolder(int s,const juce::File& folder,const juce::File& exclude){
   const auto candidates=collectSampleCandidates(folder,exclude);
   if(candidates.isEmpty())return false;
   return loadSample(s,candidates[uiRandom.nextInt(candidates.size())]);}
 bool SampleDicerAudioProcessor::anySlotSolo()const{
-  for(int s=0;s<4;++s)if(rtParameters[(size_t)s].solo->load()>.5f&&engine.hasSample(s))return true;
+  for(int s=0;s<4;++s)if(rtParameters[(size_t)s].solo->load()>.5f&&engine.hasPublishedSample(s))return true;
   return false;}
 bool SampleDicerAudioProcessor::isSlotAudible(int s)const{
   if(!juce::isPositiveAndBelow(s,4))return false;
@@ -278,6 +253,19 @@ void SampleDicerAudioProcessor::handleAsyncUpdate()
   if((actions&2u)!=0)dice(true,false);
   if((actions&4u)!=0)dice(false,true);
   for(int slot=0;slot<4;++slot)if((actions&(1u<<(uint32_t)(slot+3)))!=0)diceSlot(slot);
+  SampleLoader::Completion completion;
+  while(sampleLoader.popCompletion(completion))handleLoadCompletion(completion);
+  engine.reclaimSamples();
+}
+void SampleDicerAudioProcessor::handleLoadCompletion(const SampleLoader::Completion& completion)
+{
+  if(!completion.success||!juce::isPositiveAndBelow(completion.target,4))return;
+  const auto&f=completion.file;const auto s=completion.target;
+  slots[(size_t)s].file=f;
+  state.state.setProperty("file"+juce::String(s+1),f.getFullPathName(),nullptr);
+  state.state.setProperty("slotFolder"+juce::String(s+1),f.getParentDirectory().getFullPathName(),nullptr);
+  state.state.setProperty("lastFolder",f.getParentDirectory().getFullPathName(),nullptr);
+  if(settings!=nullptr){settings->setValue("lastFolder",f.getParentDirectory().getFullPathName());settings->saveIfNeeded();}
 }
 ParameterSnapshot SampleDicerAudioProcessor::parameterSnapshot() const
 {
@@ -305,56 +293,7 @@ void SampleDicerAudioProcessor::processBlock(juce::AudioBuffer<float>& out,juce:
   out.clear();
   const auto parameters=parameterSnapshot();
   if(auto* playHead=getPlayHead())if(auto position=playHead->getPosition()){const auto playing=position->getIsPlaying();if(transportStateKnown&&playing!=lastTransportPlaying)engine.stopAllVoices();lastTransportPlaying=playing;transportStateKnown=true;}
-  {const juce::ScopedTryLock guard(lock);if(guard.isLocked())engine.process(out,midi,parameters);else engine.applyMidiEvents(midi,parameters);}
-  auto currentAuditionPosition = auditionPosition.load(std::memory_order_acquire);
-  if (currentAuditionPosition >= 0.0)
-  {
-    const juce::SpinLock::ScopedTryLockType aLock(auditionLock);
-    if (aLock.isLocked())
-    {
-      const auto totalAuditionSamples = auditionBuffer.getNumSamples();
-      if (currentAuditionPosition < static_cast<double>(totalAuditionSamples))
-      {
-        const auto channels = juce::jmin(out.getNumChannels(), auditionBuffer.getNumChannels());
-        const auto targetGain = auditionGain.load(std::memory_order_relaxed);
-        const auto smoothing = 1.0f - static_cast<float>(std::exp(-1.0 / (0.005 * hostRate)));
-        auditionVoice.setPosition(currentAuditionPosition);
-
-        for (int i = 0; i < out.getNumSamples(); ++i)
-        {
-          if (auditionVoice.position() >= static_cast<double>(totalAuditionSamples))
-          {
-            auditionPosition.store(-1.0, std::memory_order_release);
-            break;
-          }
-
-          auditionCurrentGain += (targetGain - auditionCurrentGain) * smoothing;
-
-          for (int ch = 0; ch < out.getNumChannels(); ++ch)
-          {
-            const auto srcCh = (ch < channels) ? ch : 0;
-            const auto* source = auditionBuffer.getReadPointer(srcCh);
-            out.addSample(ch, i,
-                          auditionVoice.read(source, totalAuditionSamples) * auditionCurrentGain);
-          }
-
-          auditionVoice.advance();
-        }
-
-        if (auditionPosition.load(std::memory_order_relaxed) >= 0.0)
-        {
-          if (auditionVoice.position() >= static_cast<double>(totalAuditionSamples))
-            auditionPosition.store(-1.0, std::memory_order_release);
-          else
-            auditionPosition.store(auditionVoice.position(), std::memory_order_release);
-        }
-      }
-      else
-      {
-        auditionPosition.store(-1.0, std::memory_order_release);
-      }
-    }
-  }
+  engine.process(out,midi,parameters);
 
 }
 void SampleDicerAudioProcessor::captureGeneration(){for(int s=0;s<4;++s){previousGeneration.files[(size_t)s]=slots[(size_t)s].file;int index=0;for(auto name:{"gain","pitch","start","shift","fade"})previousGeneration.values[(size_t)s][(size_t)index++]=state.getRawParameterValue(id(s,name))->load();}hasPreviousGeneration=true;}

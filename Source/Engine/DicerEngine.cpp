@@ -20,6 +20,38 @@ void DicerEngine::process(juce::AudioBuffer<float>& output,
                           const juce::MidiBuffer& midi,
                           const ParameterSnapshot& parameters) noexcept
 {
+    exchange.consume(sampleStates);
+
+    const auto& auditionState = sampleStates[SampleExchange::auditionTarget];
+    if (auditionState.data != auditionData)
+    {
+        if (auditionState.data == nullptr)
+        {
+            if (auditionData != nullptr)
+            {
+                auditionStopping = true;
+                auditionFadeTotal = juce::jmax(1, juce::roundToInt(0.005 * hostRate));
+                auditionFadeRemaining = auditionFadeTotal;
+            }
+        }
+        else
+        {
+            if (auditionOwnedIndex >= 0)
+                exchange.release(auditionOwnedIndex);
+
+            auditionData = auditionState.data;
+            auditionOwnedIndex = auditionState.index;
+            exchange.retain(auditionOwnedIndex);
+            auditionCurrentGain = 0.0f;
+            auditionStopping = false;
+            auditionFadeRemaining = 0;
+            auditionPosition = 0.0;
+            auditionPlaying.store(true, std::memory_order_release);
+            auditionVoice.prepare(auditionData->sourceRate, hostRate, 0.0);
+            auditionVoice.reset(0.0);
+        }
+    }
+
     output.clear();
 
     const auto numSamples = output.getNumSamples();
@@ -43,6 +75,8 @@ void DicerEngine::process(juce::AudioBuffer<float>& output,
 
     if (position < numSamples)
         renderRange(output, position, numSamples - position, parameters);
+
+    renderAudition(output);
 }
 
 void DicerEngine::applyMidiEvents(const juce::MidiBuffer& midi,
@@ -54,7 +88,7 @@ void DicerEngine::applyMidiEvents(const juce::MidiBuffer& midi,
 
 bool DicerEngine::hasActiveOutput() const noexcept
 {
-    if (glitchSamplesRemaining > 0)
+    if (glitchSamplesRemaining > 0 || auditionPlaying.load(std::memory_order_acquire))
         return true;
 
     for (const auto& slot : slots)
@@ -65,45 +99,161 @@ bool DicerEngine::hasActiveOutput() const noexcept
     return masterEnvelope.isActive();
 }
 
-void DicerEngine::setSample(int slotIndex, juce::AudioBuffer<float> audio, double sourceRate)
+void DicerEngine::releaseVoice(Voice& voice) noexcept
 {
-    if (! juce::isPositiveAndBelow(slotIndex, static_cast<int>(slots.size())))
+    if (voice.dataIndex >= 0)
+    {
+        exchange.release(voice.dataIndex);
+        voice.dataIndex = -1;
+    }
+
+    voice.data = nullptr;
+    voice.playing = false;
+    voice.position = -1.0;
+    voice.delay = 0;
+    voice.retiring = false;
+    voice.retireRemaining = 0;
+    voice.retireTotal = 0;
+}
+
+void DicerEngine::renderAudition(juce::AudioBuffer<float>& output) noexcept
+{
+    if (! auditionPlaying.load(std::memory_order_acquire) || auditionData == nullptr)
         return;
 
-    auto& slot = slots[static_cast<size_t>(slotIndex)];
-    slot.sampleReady.store(false, std::memory_order_release);
-    slot.audio = std::move(audio);
-    slot.sourceRate = sourceRate > 0.0 ? sourceRate : hostRate;
-    slot.displayVoice = -1;
-    slot.displayPosition.store(-1.0f, std::memory_order_release);
-    slot.sampleGeneration.fetch_add(1, std::memory_order_release);
-    slot.sampleReady.store(true, std::memory_order_release);
+    const auto& audio = auditionData->audio;
+    const auto length = audio.getNumSamples();
+    if (length < 2 || output.getNumChannels() <= 0)
+        return;
+
+    const auto targetGain = auditionGain.load(std::memory_order_relaxed);
+    const auto smoothing = 1.0f - static_cast<float>(std::exp(-1.0 / (0.005 * hostRate)));
+
+    for (int i = 0; i < output.getNumSamples(); ++i)
+    {
+        if (auditionVoice.position() >= static_cast<double>(length))
+        {
+            auditionPlaying.store(false, std::memory_order_release);
+            auditionStopping = false;
+            auditionData = nullptr;
+            auditionPosition = -1.0;
+
+            if (auditionOwnedIndex >= 0)
+            {
+                exchange.release(auditionOwnedIndex);
+                auditionOwnedIndex = -1;
+            }
+
+            break;
+        }
+
+        auditionCurrentGain += (targetGain - auditionCurrentGain) * smoothing;
+
+        auto envelopeGain = auditionCurrentGain;
+        if (auditionStopping && auditionFadeTotal > 0)
+            envelopeGain *= static_cast<float>(auditionFadeRemaining) / static_cast<float>(auditionFadeTotal);
+
+        for (int channel = 0; channel < output.getNumChannels(); ++channel)
+        {
+            const auto sourceChannel = juce::jmin(channel, audio.getNumChannels() - 1);
+            const auto* source = audio.getReadPointer(sourceChannel);
+            output.addSample(channel, i,
+                             auditionVoice.read(source, length) * envelopeGain);
+        }
+
+        auditionVoice.advance();
+
+        if (auditionStopping)
+        {
+            if (--auditionFadeRemaining <= 0)
+            {
+                auditionPlaying.store(false, std::memory_order_release);
+                auditionStopping = false;
+                auditionData = nullptr;
+                auditionPosition = -1.0;
+
+                if (auditionOwnedIndex >= 0)
+                {
+                    exchange.release(auditionOwnedIndex);
+                    auditionOwnedIndex = -1;
+                }
+
+                break;
+            }
+        }
+    }
+}
+
+void DicerEngine::startAuditionSample(SampleData&& data)
+{
+    const auto index = exchange.allocate(std::move(data), 0);
+    if (index >= 0 && ! exchange.publish(SampleExchange::auditionTarget, index))
+        exchange.discard(index);
+}
+
+void DicerEngine::stopAudition() noexcept
+{
+    exchange.publishClear(SampleExchange::auditionTarget);
+}
+
+void DicerEngine::setAuditionGain(float gain) noexcept
+{
+    auditionGain.store(juce::jlimit(0.0f, 2.0f, gain), std::memory_order_relaxed);
+}
+
+bool DicerEngine::isAuditioning() const noexcept
+{
+    return auditionPlaying.load(std::memory_order_acquire);
+}
+
+float DicerEngine::getAuditionGain() const noexcept
+{
+    return auditionGain.load(std::memory_order_relaxed);
+}
+
+void DicerEngine::reclaimSamples()
+{
+    exchange.reclaim();
+}
+
+void DicerEngine::setSample(int slotIndex, juce::AudioBuffer<float> audio, double sourceRate)
+{
+    if (! juce::isPositiveAndBelow(slotIndex, SampleExchange::slotCount))
+        return;
+
+    SampleData data;
+    data.audio = std::move(audio);
+    data.sourceRate = sourceRate > 0.0 ? sourceRate : hostRate;
+
+    const auto index = exchange.allocate(std::move(data), 0);
+    if (index >= 0 && ! exchange.publish(slotIndex, index))
+        exchange.discard(index);
 }
 
 void DicerEngine::clearSample(int slotIndex) noexcept
 {
-    if (! juce::isPositiveAndBelow(slotIndex, static_cast<int>(slots.size())))
-        return;
-
-    auto& slot = slots[static_cast<size_t>(slotIndex)];
-    slot.sampleReady.store(false, std::memory_order_release);
-    slot.audio.setSize(0, 0);
-    slot.displayVoice = -1;
-    slot.displayPosition.store(-1.0f, std::memory_order_release);
-    slot.sampleGeneration.fetch_add(1, std::memory_order_release);
+    if (juce::isPositiveAndBelow(slotIndex, SampleExchange::slotCount))
+        exchange.publishClear(slotIndex);
 }
 
 bool DicerEngine::hasSample(int slotIndex) const noexcept
 {
-    return juce::isPositiveAndBelow(slotIndex, static_cast<int>(slots.size()))
-        && slots[static_cast<size_t>(slotIndex)].sampleReady.load(std::memory_order_acquire)
-        && slots[static_cast<size_t>(slotIndex)].audio.getNumSamples() > 1;
+    if (! juce::isPositiveAndBelow(slotIndex, SampleExchange::slotCount))
+        return false;
+
+    const auto& state = sampleStates[static_cast<size_t>(slotIndex)];
+    return state.data != nullptr && state.data->audio.getNumSamples() > 1;
+}
+
+bool DicerEngine::hasPublishedSample(int slotIndex) const
+{
+    return exchange.hasPublished(slotIndex);
 }
 
 uint32_t DicerEngine::sampleGeneration(int slotIndex) const noexcept
 {
-    return juce::isPositiveAndBelow(slotIndex, static_cast<int>(slots.size()))
-        ? slots[static_cast<size_t>(slotIndex)].sampleGeneration.load(std::memory_order_acquire)
+    return juce::isPositiveAndBelow(slotIndex, SampleExchange::slotCount)
+        ? sampleStates[static_cast<size_t>(slotIndex)].generation
         : 0u;
 }
 
@@ -116,13 +266,7 @@ float DicerEngine::playheadPosition(int slotIndex) const noexcept
 
 void DicerEngine::copySample(int slotIndex, juce::AudioBuffer<float>& destination, double& sourceRate) const
 {
-    destination.setSize(0, 0);
-    if (! juce::isPositiveAndBelow(slotIndex, static_cast<int>(slots.size())))
-        return;
-
-    const auto& slot = slots[static_cast<size_t>(slotIndex)];
-    destination.makeCopyOf(slot.audio);
-    sourceRate = slot.sourceRate;
+    exchange.copyPublished(slotIndex, destination, sourceRate);
 }
 
 void DicerEngine::stopAllVoices() noexcept
@@ -132,15 +276,23 @@ void DicerEngine::stopAllVoices() noexcept
     burstCountdown = 0.0;
     lastRoundRobinSlot = -1;
     masterEnvelope.reset();
+    auditionPlaying.store(false, std::memory_order_release);
+    auditionPosition = -1.0;
+    auditionStopping = false;
+    auditionFadeRemaining = 0;
+
+    if (auditionOwnedIndex >= 0)
+    {
+        exchange.release(auditionOwnedIndex);
+        auditionOwnedIndex = -1;
+    }
+
+    auditionData = nullptr;
 
     for (auto& slot : slots)
     {
         for (auto& voice : slot.voices)
-        {
-            voice.playing = false;
-            voice.position = -1.0;
-            voice.delay = 0;
-        }
+            releaseVoice(voice);
 
         slot.displayVoice = -1;
         slot.displayPosition.store(-1.0f, std::memory_order_release);
@@ -173,7 +325,7 @@ uint64_t DicerEngine::triggeredNoteCount() const noexcept
 
 bool DicerEngine::isSlotAudible(const ParameterSnapshot& parameters, int slotIndex) const noexcept
 {
-    if (! juce::isPositiveAndBelow(slotIndex, static_cast<int>(slots.size())))
+    if (! juce::isPositiveAndBelow(slotIndex, SampleExchange::slotCount))
         return false;
 
     const auto& slotParameters = parameters.slots[static_cast<size_t>(slotIndex)];
@@ -189,7 +341,7 @@ bool DicerEngine::isSlotAudible(const ParameterSnapshot& parameters, int slotInd
 bool DicerEngine::anySlotSolo(const ParameterSnapshot& parameters) const noexcept
 {
     for (size_t i = 0; i < slots.size(); ++i)
-        if (parameters.slots[i].solo && slots[i].sampleReady.load(std::memory_order_acquire))
+        if (parameters.slots[i].solo && sampleStates[i].data != nullptr)
             return true;
 
     return false;
@@ -208,7 +360,7 @@ void DicerEngine::triggerAll(const ParameterSnapshot& parameters, float velocity
         auto readyCount = 0;
 
         for (size_t i = 0; i < slots.size(); ++i)
-            if (slots[i].sampleReady.load(std::memory_order_acquire) && isSlotAudible(parameters, static_cast<int>(i)))
+            if (sampleStates[i].data != nullptr && isSlotAudible(parameters, static_cast<int>(i)))
                 ready[static_cast<size_t>(readyCount++)] = static_cast<int>(i);
 
         if (readyCount > 1)
@@ -242,10 +394,11 @@ void DicerEngine::triggerAll(const ParameterSnapshot& parameters, float velocity
         if (parameters.global.roundRobin && static_cast<int>(slotIndex) != selectedSlot)
             continue;
 
-        auto& slot = slots[slotIndex];
-        if (! slot.sampleReady.load(std::memory_order_acquire))
+        auto& state = sampleStates[slotIndex];
+        if (state.data == nullptr || state.data->audio.getNumSamples() < 2)
             continue;
 
+        auto& slot = slots[slotIndex];
         auto chosen = -1;
         for (int i = 0; i < maximum; ++i)
             if (! slot.voices[static_cast<size_t>(i)].playing)
@@ -261,6 +414,9 @@ void DicerEngine::triggerAll(const ParameterSnapshot& parameters, float velocity
         }
 
         auto& voice = slot.voices[static_cast<size_t>(chosen)];
+        if (voice.playing)
+            releaseVoice(voice);
+
         const auto& slotParameters = parameters.slots[slotIndex];
         voice.gainDb = slotParameters.gainDb;
         voice.pitch = slotParameters.pitch;
@@ -296,11 +452,14 @@ void DicerEngine::triggerAll(const ParameterSnapshot& parameters, float velocity
         if (parameters.global.keytrack)
             voice.pitch += static_cast<float>(midiNote - 60);
 
-        voice.resampler.prepare(slot.sourceRate, hostRate, static_cast<double>(voice.pitch));
+        voice.data = state.data;
+        voice.dataIndex = state.index;
+        exchange.retain(state.index);
+        voice.resampler.prepare(state.data->sourceRate, hostRate, static_cast<double>(voice.pitch));
         voice.position = -1.0;
         voice.delay = 0;
         voice.velocity = velocity;
-        voice.generation = slot.sampleGeneration.load(std::memory_order_acquire);
+        voice.generation = state.generation;
         voice.playing = true;
         slot.displayVoice = chosen;
         slot.displayPosition.store(voice.start, std::memory_order_relaxed);
@@ -316,7 +475,7 @@ void DicerEngine::renderVoices(juce::AudioBuffer<float>& output,
             continue;
 
         auto& slot = slots[static_cast<size_t>(slotIndex)];
-        const auto generation = slot.sampleGeneration.load(std::memory_order_acquire);
+        const auto generation = sampleStates[static_cast<size_t>(slotIndex)].generation;
 
         for (size_t voiceIndex = 0; voiceIndex < slot.voices.size(); ++voiceIndex)
         {
@@ -324,16 +483,24 @@ void DicerEngine::renderVoices(juce::AudioBuffer<float>& output,
             if (! voice.playing)
                 continue;
 
-            if (voice.generation != generation)
+            if (! voice.retiring && (voice.generation != generation || voice.data == nullptr))
             {
-                voice.playing = false;
+                voice.retiring = true;
+                voice.retireTotal = juce::jmax(1, juce::roundToInt(0.005 * hostRate));
+                voice.retireRemaining = voice.retireTotal;
+            }
+
+            if (voice.retiring && voice.retireRemaining <= 0)
+            {
+                releaseVoice(voice);
                 continue;
             }
 
-            const auto sampleCount = slot.audio.getNumSamples();
+            const auto& audio = voice.data->audio;
+            const auto sampleCount = audio.getNumSamples();
             if (sampleCount < 2)
             {
-                voice.playing = false;
+                releaseVoice(voice);
                 continue;
             }
 
@@ -342,10 +509,11 @@ void DicerEngine::renderVoices(juce::AudioBuffer<float>& output,
             const auto startPosition = static_cast<double>(voice.start) * static_cast<double>(sampleCount);
             const auto fadeEnd = static_cast<double>(hardEnd) * static_cast<double>(sampleCount);
             const auto availableFade = juce::jmax(1.0, static_cast<double>(hardEnd - voice.start) * sampleCount);
-            const auto startFadeSamples = juce::jmin(availableFade, juce::jmax(1.0, slot.sourceRate * voice.startFadeLengthMs * 0.001));
-            const auto fadeSamples = juce::jmin(availableFade, juce::jmax(1.0, slot.sourceRate * voice.fadeLengthMs * 0.001));
+            const auto startFadeSamples = juce::jmin(availableFade, juce::jmax(1.0, voice.data->sourceRate * voice.startFadeLengthMs * 0.001));
+            const auto fadeSamples = juce::jmin(availableFade, juce::jmax(1.0, voice.data->sourceRate * voice.fadeLengthMs * 0.001));
             const auto startCurveExponent = std::pow(4.0, static_cast<double>(voice.startFadeCurve));
             const auto fadeCurveExponent = std::pow(4.0, static_cast<double>(voice.fadeCurve));
+            const auto isDisplayVoice = static_cast<int>(voiceIndex) == slot.displayVoice;
 
             if (voice.position < 0.0)
             {
@@ -365,8 +533,8 @@ void DicerEngine::renderVoices(juce::AudioBuffer<float>& output,
                 const auto sourcePosition = voice.resampler.position();
                 if (sourcePosition >= static_cast<double>(sampleCount - 1) || sourcePosition >= fadeEnd)
                 {
-                    voice.playing = false;
-                    if (static_cast<int>(voiceIndex) == slot.displayVoice)
+                    releaseVoice(voice);
+                    if (isDisplayVoice)
                         slot.displayPosition.store(-1.0f, std::memory_order_relaxed);
                     break;
                 }
@@ -375,12 +543,16 @@ void DicerEngine::renderVoices(juce::AudioBuffer<float>& output,
                                                  startCurveExponent);
                 const auto fadeOutGain = std::pow(juce::jlimit(0.0, 1.0, (fadeEnd - sourcePosition) / fadeSamples),
                                                   fadeCurveExponent);
-                const auto envelopeGain = static_cast<float>(fadeInGain * fadeOutGain);
+                auto envelopeGain = static_cast<float>(fadeInGain * fadeOutGain);
+
+                if (voice.retiring)
+                    envelopeGain *= static_cast<float>(voice.retireRemaining)
+                        / static_cast<float>(voice.retireTotal);
 
                 for (int channel = 0; channel < output.getNumChannels(); ++channel)
                 {
-                    const auto* data = slot.audio.getReadPointer(
-                        juce::jmin(channel, slot.audio.getNumChannels() - 1));
+                    const auto* data = audio.getReadPointer(
+                        juce::jmin(channel, audio.getNumChannels() - 1));
                     output.addSample(channel, i,
                                      voice.resampler.read(data, sampleCount)
                                          * gain * voice.velocity * envelopeGain);
@@ -388,9 +560,17 @@ void DicerEngine::renderVoices(juce::AudioBuffer<float>& output,
 
                 voice.resampler.advance();
                 voice.position = voice.resampler.position();
+
+                if (voice.retiring && --voice.retireRemaining <= 0)
+                {
+                    releaseVoice(voice);
+                    if (isDisplayVoice)
+                        slot.displayPosition.store(-1.0f, std::memory_order_relaxed);
+                    break;
+                }
             }
 
-            if (static_cast<int>(voiceIndex) == slot.displayVoice && voice.playing)
+            if (isDisplayVoice && voice.playing)
                 slot.displayPosition.store(static_cast<float>(voice.position / sampleCount),
                                            std::memory_order_relaxed);
         }
