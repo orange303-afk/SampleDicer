@@ -158,6 +158,7 @@ private:
     juce::Rectangle<int> getShiftedWaveformArea() const;
     DragTarget markerAt(juce::Point<int>) const;
     void updateMarkerHover(juce::Point<int>);
+    void locateMissingSample();
     void updateStartFromMouse(const juce::MouseEvent&);
     void updateRangeFromMouse(const juce::MouseEvent&);
     SampleDicerAudioProcessor& processor;
@@ -180,6 +181,7 @@ private:
     juce::AudioThumbnailCache thumbnailCache { 8 };
     juce::AudioThumbnail thumbnail { 512, thumbnailFormats, thumbnailCache };
     juce::File displayedFile;
+    std::unique_ptr<juce::FileChooser> locateChooser;
     juce::String displayedSampleName;
     juce::String displayedPadTitle;
     uint32_t displayedGlitchSeed = 0;

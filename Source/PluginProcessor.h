@@ -3,6 +3,7 @@
 #include "Engine/DicerEngine.h"
 #include "Engine/EngineTypes.h"
 #include "Services/SampleLoader.h"
+#include "Services/StateCodec.h"
 
 class SampleDicerAudioProcessor : public juce::AudioProcessor,
                                   private juce::AudioProcessorValueTreeState::Listener,
@@ -23,6 +24,9 @@ public:
   void getStateInformation(juce::MemoryBlock&) override; void setStateInformation(const void*,int) override;
   bool loadSample(int,const juce::File&); bool browse(int,int); juce::String sampleName(int) const;
   void clearSample(int slot);
+  bool isSampleMissing(int slot) const noexcept;
+  juce::String missingSamplePath(int slot) const;
+  bool locateMissingSample(int slot, const juce::File& file);
   juce::File sampleFile(int) const;
   juce::File sampleFolderForSlot(int slot) const;
   void setSlotFolder(int slot, const juce::File& folder);
@@ -40,7 +44,7 @@ public:
   void back();
   bool canGoBack() const noexcept { return hasPreviousGeneration; }
 private:
-  struct Slot { juce::File file; };
+  struct Slot { juce::File file; bool missing=false; bool fromRestore=false; juce::uint64 loadRequest=0; juce::String missingPath; };
   struct Generation { std::array<juce::File,4> files; std::array<std::array<float,5>,4> values{}; };
   struct RtParameters { std::atomic<float>* gain{}; std::atomic<float>* pitch{}; std::atomic<float>* start{}; std::atomic<float>* shift{}; std::atomic<float>* fade{}; std::atomic<float>* startFadeLength{}; std::atomic<float>* fadeLength{}; std::atomic<float>* startFadeCurve{}; std::atomic<float>* fadeCurve{}; std::atomic<float>* locked{}; std::atomic<float>* mute{}; std::atomic<float>* solo{}; };
   static juce::AudioProcessorValueTreeState::ParameterLayout layout();

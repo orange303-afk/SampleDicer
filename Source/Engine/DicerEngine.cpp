@@ -22,6 +22,9 @@ void DicerEngine::process(juce::AudioBuffer<float>& output,
 {
     exchange.consume(sampleStates);
 
+    if (stopRequested.exchange(false, std::memory_order_acq_rel))
+        stopAllVoices();
+
     const auto& auditionState = sampleStates[SampleExchange::auditionTarget];
     if (auditionState.data != auditionData)
     {

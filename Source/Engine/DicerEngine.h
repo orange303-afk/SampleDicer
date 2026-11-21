@@ -32,6 +32,7 @@ public:
     float playheadPosition(int slot) const noexcept;
     void copySample(int slot, juce::AudioBuffer<float>& destination, double& sourceRate) const;
     void stopAllVoices() noexcept;
+    void requestStopAllVoices() noexcept { stopRequested.store(true, std::memory_order_release); }
 
     void startAuditionSample(SampleData&& data);
     void stopAudition() noexcept;
@@ -113,6 +114,7 @@ private:
     std::array<uint16_t, 16 * 128> heldNoteCounts {};
     int heldNotes = 0;
     uint64_t triggerCount = 0;
+    std::atomic<bool> stopRequested { false };
 
     uint32_t audioRngState = 0x9e3779b9u;
 

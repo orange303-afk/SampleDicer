@@ -1093,6 +1093,12 @@ void SlotView::updateRangeFromMouse(const juce::MouseEvent& event)
 
 void SlotView::mouseDown(const juce::MouseEvent& event)
 {
+    if (processor.isSampleMissing(slot) && file.getBounds().contains(event.getPosition()))
+    {
+        locateMissingSample();
+        return;
+    }
+
     if (waveformArea.contains(event.getPosition()) && thumbnail.getTotalLength() > 0.0)
     {
         dragTarget = markerAt(event.getPosition());
@@ -1279,6 +1285,23 @@ void SlotView::filesDropped(const juce::StringArray& files, int, int)
     if (!files.isEmpty() && processor.loadSample(slot, juce::File(files[0]))) refresh();
 }
 
+void SlotView::locateMissingSample()
+{
+    const juce::File missing(processor.missingSamplePath(slot));
+    locateChooser = std::make_unique<juce::FileChooser>("Locate missing sample",
+                                                       missing.getParentDirectory(),
+                                                       "*.wav;*.aif;*.aiff;*.flac;*.mp3;*.ogg");
+    locateChooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+        [safe = juce::Component::SafePointer<SlotView>(this)](const juce::FileChooser& chooser)
+        {
+            if (safe == nullptr) return;
+            const auto result = chooser.getResult();
+            if (result.existsAsFile() && safe->processor.locateMissingSample(safe->slot, result))
+                safe->refresh();
+            safe->locateChooser.reset();
+        });
+}
+
 void SlotView::refresh()
 {
     const auto current = processor.sampleFile(slot);
@@ -1304,7 +1327,9 @@ void SlotView::refresh()
         displayedSampleName = name;
         file.setText(glitchVisuals ? makeZalgoText(name, glitchSeed + 0x51ed270bu) : name,
                      juce::dontSendNotification);
-        file.setTooltip(current.existsAsFile() ? current.getFullPathName() : juce::String());
+            file.setTooltip(processor.isSampleMissing(slot)
+                            ? "Missing file - click to locate: " + processor.missingSamplePath(slot)
+                            : current.existsAsFile() ? current.getFullPathName() : juce::String());
     }
     if (current != displayedFile)
     {

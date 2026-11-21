@@ -74,13 +74,17 @@ bool SampleDicerAudioProcessor::isBusesLayoutSupported(const BusesLayout& l)cons
 juce::String SampleDicerAudioProcessor::id(int s,const juce::String& n)const{return"slot"+juce::String(s+1)+"."+n;}
 bool SampleDicerAudioProcessor::loadSample(int s,const juce::File& f){
   if(!juce::isPositiveAndBelow(s,4)||!f.existsAsFile())return false;
-  sampleLoader.requestLoad(s,f);
+  slots[(size_t)s].fromRestore=false;
+  slots[(size_t)s].loadRequest=sampleLoader.requestLoad(s,f);
   return true;}
-void SampleDicerAudioProcessor::clearSample(int s){if(!juce::isPositiveAndBelow(s,4))return;engine.clearSample(s);slots[(size_t)s].file=juce::File{};state.state.setProperty("file"+juce::String(s+1),juce::String{},nullptr);}
+void SampleDicerAudioProcessor::clearSample(int s){if(!juce::isPositiveAndBelow(s,4))return;engine.clearSample(s);slots[(size_t)s].file=juce::File{};slots[(size_t)s].missing=false;slots[(size_t)s].missingPath.clear();slots[(size_t)s].fromRestore=false;slots[(size_t)s].loadRequest=0;state.state.setProperty("file"+juce::String(s+1),juce::String{},nullptr);}
 bool SampleDicerAudioProcessor::browse(int s,int direction){if(!juce::isPositiveAndBelow(s,4)||!slots[s].file.existsAsFile())return false;juce::Array<juce::File> fs;
   for(auto e:juce::RangedDirectoryIterator(slots[s].file.getParentDirectory(),false,"*.wav;*.aif;*.aiff;*.flac;*.mp3",juce::File::findFiles))fs.add(e.getFile());
   fs.sort();if(fs.isEmpty())return false;auto i=fs.indexOf(slots[s].file);i=(juce::jmax(0,i)+(direction<0?-1:1)+fs.size())%fs.size();return loadSample(s,fs[i]);}
-juce::String SampleDicerAudioProcessor::sampleName(int s)const{return juce::isPositiveAndBelow(s,4)&&slots[s].file.existsAsFile()?slots[s].file.getFileName():"Drop a sample";}
+juce::String SampleDicerAudioProcessor::sampleName(int s)const{return juce::isPositiveAndBelow(s,4)&&slots[s].missing?("Missing: "+juce::File(slots[s].missingPath).getFileName()):juce::isPositiveAndBelow(s,4)&&slots[s].file.existsAsFile()?slots[s].file.getFileName():"Drop a sample";}
+bool SampleDicerAudioProcessor::isSampleMissing(int s)const noexcept{return juce::isPositiveAndBelow(s,4)&&slots[(size_t)s].missing;}
+juce::String SampleDicerAudioProcessor::missingSamplePath(int s)const{return juce::isPositiveAndBelow(s,4)?slots[(size_t)s].missingPath:juce::String{};}
+bool SampleDicerAudioProcessor::locateMissingSample(int s,const juce::File& f){if(!juce::isPositiveAndBelow(s,4)||!f.existsAsFile())return false;slots[(size_t)s].missingPath.clear();return loadSample(s,f);}
 juce::File SampleDicerAudioProcessor::sampleFile(int s)const{return juce::isPositiveAndBelow(s,4)?slots[s].file:juce::File{};}
 float SampleDicerAudioProcessor::playheadPosition(int s)const{return juce::isPositiveAndBelow(s,4)?engine.playheadPosition(s):-1.f;}
 bool SampleDicerAudioProcessor::renderCurrentSoundToFile(const juce::File& destination, bool useAiff,
@@ -259,9 +263,17 @@ void SampleDicerAudioProcessor::handleAsyncUpdate()
 }
 void SampleDicerAudioProcessor::handleLoadCompletion(const SampleLoader::Completion& completion)
 {
-  if(!completion.success||!juce::isPositiveAndBelow(completion.target,4))return;
+  if(!juce::isPositiveAndBelow(completion.target,4))return;
+  auto&slot=slots[(size_t)completion.target];
+  if(completion.request!=slot.loadRequest)return;
+  if(!completion.success){
+    if(!completion.file.existsAsFile()){slot.file=completion.file;slot.missing=true;slot.missingPath=completion.file.getFullPathName();}
+    slot.fromRestore=false;
+    return;
+  }
   const auto&f=completion.file;const auto s=completion.target;
-  slots[(size_t)s].file=f;
+  slot.file=f;slot.missing=false;slot.missingPath.clear();
+  if(slot.fromRestore){slot.fromRestore=false;return;}
   state.state.setProperty("file"+juce::String(s+1),f.getFullPathName(),nullptr);
   state.state.setProperty("slotFolder"+juce::String(s+1),f.getParentDirectory().getFullPathName(),nullptr);
   state.state.setProperty("lastFolder",f.getParentDirectory().getFullPathName(),nullptr);
@@ -303,6 +315,23 @@ bool SampleDicerAudioProcessor::diceSlot(int s)
   if(!juce::isPositiveAndBelow(s,4))return false;captureGeneration();return loadRandomSampleFromFolder(s,sampleFolderForSlot(s),slots[(size_t)s].file);
 }
 void SampleDicerAudioProcessor::back(){if(!hasPreviousGeneration)return;auto current=previousGeneration;captureGeneration();for(int s=0;s<4;++s){if(current.files[(size_t)s].existsAsFile())loadSample(s,current.files[(size_t)s]);else clearSample(s);int index=0;for(auto name:{"gain","pitch","start","shift","fade"})if(auto*p=state.getParameter(id(s,name))){p->setValueNotifyingHost(p->convertTo0to1(current.values[(size_t)s][(size_t)index++]));}clampStartFade(s);}}
-void SampleDicerAudioProcessor::getStateInformation(juce::MemoryBlock& b){if(auto x=state.copyState().createXml())copyXmlToBinary(*x,b);}
-void SampleDicerAudioProcessor::setStateInformation(const void*d,int z){if(auto x=getXmlFromBinary(d,z)){state.replaceState(juce::ValueTree::fromXml(*x));for(int i=0;i<4;++i){auto p=state.state.getProperty("file"+juce::String(i+1)).toString();if(p.isNotEmpty())loadSample(i,juce::File(p));}}}
+void SampleDicerAudioProcessor::getStateInformation(juce::MemoryBlock& b){
+  auto tree=state.copyState();
+  b=StateCodec::encode(tree);
+}
+void SampleDicerAudioProcessor::setStateInformation(const void*d,int z){
+  const auto decoded=StateCodec::decode(d,z);
+  if(!decoded.has_value())return;
+  state.replaceState(decoded->state);
+  engine.requestStopAllVoices();
+  for(int s=0;s<4;++s){engine.clearSample(s);slots[(size_t)s].file=juce::File{};slots[(size_t)s].missing=false;slots[(size_t)s].missingPath.clear();slots[(size_t)s].fromRestore=true;slots[(size_t)s].loadRequest=0;}
+  for(int s=0;s<4;++s){
+    const auto path=decoded->files[(size_t)s];
+    if(path.isEmpty()){slots[(size_t)s].loadRequest=sampleLoader.requestClear(s);slots[(size_t)s].fromRestore=false;continue;}
+    const juce::File f(path);
+    if(!f.existsAsFile()){slots[(size_t)s].file=f;slots[(size_t)s].missing=true;slots[(size_t)s].missingPath=path;slots[(size_t)s].fromRestore=false;continue;}
+    slots[(size_t)s].loadRequest=sampleLoader.requestLoad(s,f);
+  }
+}
+
 juce::AudioProcessorEditor* SampleDicerAudioProcessor::createEditor(){return new SampleDicerAudioProcessorEditor(*this);}juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter(){return new SampleDicerAudioProcessor();}
