@@ -9,6 +9,11 @@ endif()
 
 set(vst3_auto_manifest FALSE)
 
+option(SAMPLEDICER_BUILD_TESTS "Build the Sample Dicer unit test runner" OFF)
+option(SAMPLEDICER_INSTALL_AFTER_BUILD "Copy built plug-ins into the system plug-in folder" OFF)
+
+include(CTest)
+
 juce_add_plugin(SampleDicer COMPANY_NAME "Ilya Orange" BUNDLE_ID com.sampledicer.plugin
   PLUGIN_MANUFACTURER_CODE SmDc PLUGIN_CODE Sdcr FORMATS AU VST3 Standalone
   PRODUCT_NAME "Sample Dicer" IS_SYNTH TRUE NEEDS_MIDI_INPUT TRUE COPY_PLUGIN_AFTER_BUILD FALSE
@@ -36,6 +41,7 @@ juce_generate_juce_header(SampleDicer)
 target_sources(SampleDicer PRIVATE
   Source/PluginProcessor.cpp Source/PluginProcessor.h
   Source/PluginEditor.cpp Source/PluginEditor.h
+  Source/Engine/DicerEngine.cpp Source/Engine/DicerEngine.h Source/Engine/EngineTypes.h
   Source/Database/SampleDatabase.cpp Source/Database/SampleDatabase.h
   Source/Database/SampleScanner.cpp Source/Database/SampleScanner.h
   Source/UI/SampleBrowserModalComponent.cpp Source/UI/SampleBrowserModalComponent.h)
@@ -58,21 +64,43 @@ if(APPLE)
 
   set(vst3_install_dir "/Library/Audio/Plug-Ins/VST3")
   set(user_vst3_install_dir "$ENV{HOME}/Library/Audio/Plug-Ins/VST3")
-  add_custom_command(TARGET SampleDicer_VST3 POST_BUILD
-    COMMAND /bin/sh -c "if [ -w \"${vst3_install_dir}\" ]; then rm -rf \"${vst3_install_dir}/Sample Dicer.vst3\" 2>/dev/null && cp -R \"$<TARGET_BUNDLE_DIR:SampleDicer_VST3>\" \"${vst3_install_dir}/\" 2>/dev/null; elif [ -d \"${user_vst3_install_dir}\" ]; then rm -rf \"${user_vst3_install_dir}/Sample Dicer.vst3\" 2>/dev/null && cp -R \"$<TARGET_BUNDLE_DIR:SampleDicer_VST3>\" \"${user_vst3_install_dir}/\" 2>/dev/null; fi || true"
-    COMMENT "Optionally copying VST3 to audio plugins directory"
-    VERBATIM)
+  if(SAMPLEDICER_INSTALL_AFTER_BUILD)
+    add_custom_command(TARGET SampleDicer_VST3 POST_BUILD
+      COMMAND /bin/sh -c "if [ -w \"${vst3_install_dir}\" ]; then rm -rf \"${vst3_install_dir}/Sample Dicer.vst3\" 2>/dev/null && cp -R \"$<TARGET_BUNDLE_DIR:SampleDicer_VST3>\" \"${vst3_install_dir}/\" 2>/dev/null; elif [ -d \"${user_vst3_install_dir}\" ]; then rm -rf \"${user_vst3_install_dir}/Sample Dicer.vst3\" 2>/dev/null && cp -R \"$<TARGET_BUNDLE_DIR:SampleDicer_VST3>\" \"${user_vst3_install_dir}/\" 2>/dev/null; fi || true"
+      COMMENT "Copying VST3 to audio plugins directory"
+      VERBATIM)
+  endif()
 elseif(WIN32 AND MSVC AND NOT DEFINED ENV{CI})
   if(CMAKE_SIZEOF_VOID_P EQUAL 8)
     set(vst3_install_dir "$ENV{CommonProgramW6432}/VST3")
   else()
     set(vst3_install_dir "$ENV{CommonProgramFiles(x86)}/VST3")
   endif()
-  add_custom_command(TARGET SampleDicer_VST3 POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${vst3_install_dir}"
-    COMMAND ${CMAKE_COMMAND} -E rm -rf "${vst3_install_dir}/Sample Dicer.vst3"
-    COMMAND ${CMAKE_COMMAND} -E copy_directory "$<TARGET_BUNDLE_DIR:SampleDicer_VST3>"
-            "${vst3_install_dir}/Sample Dicer.vst3"
-    COMMENT "Installing VST3 to ${vst3_install_dir}"
-    VERBATIM)
+  if(SAMPLEDICER_INSTALL_AFTER_BUILD)
+    add_custom_command(TARGET SampleDicer_VST3 POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E make_directory "${vst3_install_dir}"
+      COMMAND ${CMAKE_COMMAND} -E rm -rf "${vst3_install_dir}/Sample Dicer.vst3"
+      COMMAND ${CMAKE_COMMAND} -E copy_directory "$<TARGET_BUNDLE_DIR:SampleDicer_VST3>"
+              "${vst3_install_dir}/Sample Dicer.vst3"
+      COMMENT "Installing VST3 to ${vst3_install_dir}"
+      VERBATIM)
+  endif()
+endif()
+
+if(SAMPLEDICER_BUILD_TESTS AND BUILD_TESTING)
+  juce_add_console_app(SampleDicerTests PRODUCT_NAME "SampleDicerTests")
+  target_sources(SampleDicerTests PRIVATE
+    Tests/Main.cpp
+    Tests/EngineTimingTests.cpp
+    Source/Engine/DicerEngine.cpp
+    Source/Engine/DicerEngine.h
+    Source/Engine/EngineTypes.h)
+  target_include_directories(SampleDicerTests PRIVATE Source)
+  target_compile_definitions(SampleDicerTests PRIVATE
+    JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_STANDALONE_APPLICATION=1 JUCE_UNIT_TESTS=1)
+  target_link_libraries(SampleDicerTests PRIVATE
+    juce::juce_audio_basics juce::juce_events juce::juce_dsp
+    juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
+
+  add_test(NAME EngineTiming COMMAND SampleDicerTests --suite EngineTiming)
 endif()
