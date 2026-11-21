@@ -44,7 +44,7 @@ void SampleBrowserModalComponent::initCommon()
     searchBox.setColour(juce::TextEditor::focusedOutlineColourId, customAccent);
     searchBox.onTextChange = [this]()
     {
-        performSearch(searchBox.getText());
+        startTimer(150);
     };
     addAndMakeVisible(searchBox);
 
@@ -217,6 +217,8 @@ void SampleBrowserModalComponent::initCommon()
 
 SampleBrowserModalComponent::~SampleBrowserModalComponent()
 {
+    stopTimer();
+    searchPool.removeAllJobs(true, 5000);
     SampleScanner::getInstance().removeListener(this);
     closeButton.setLookAndFeel(nullptr);
     addRootButton.setLookAndFeel(nullptr);
@@ -462,6 +464,85 @@ void SampleBrowserModalComponent::refreshFiles(const juce::String& folderPath)
     filesHeaderLabel.setText(headerText + " (" + juce::String(fileItems.size()) + ")", juce::dontSendNotification);
 }
 
+
+namespace
+{
+class SearchTask final : public juce::ThreadPoolJob
+{
+public:
+    explicit SearchTask(std::function<void()> workToDo)
+        : juce::ThreadPoolJob("SampleDicerSearch"), work(std::move(workToDo))
+    {
+    }
+
+    JobStatus runJob() override
+    {
+        if (work)
+            work();
+
+        return jobHasFinished;
+    }
+
+private:
+    std::function<void()> work;
+};
+} // namespace
+
+void SampleBrowserModalComponent::timerCallback()
+{
+    stopTimer();
+
+    const auto query = searchBox.getText().trim();
+    if (query.isEmpty())
+    {
+        searchRequest.fetch_add(1, std::memory_order_acq_rel);
+        isSearchingMode = false;
+        refreshFiles(currentBrowsedPath);
+        return;
+    }
+
+    const auto request = searchRequest.fetch_add(1, std::memory_order_acq_rel) + 1;
+    auto safe = juce::Component::SafePointer<SampleBrowserModalComponent>(this);
+
+    searchPool.addJob(new SearchTask([safe, query, request]
+    {
+        auto results = SampleDatabase::getInstance().searchFiles(query, 300);
+        juce::MessageManager::callAsync([safe, query, request, results = std::move(results)]() mutable
+        {
+            if (auto* component = safe.getComponent())
+                component->applySearchResults(query, request, std::move(results));
+        });
+    }), true);
+}
+
+void SampleBrowserModalComponent::applySearchResults(const juce::String& query,
+                                                     juce::uint64 request,
+                                                     std::vector<FileRecord> results)
+{
+    if (request != searchRequest.load(std::memory_order_acquire))
+        return;
+
+    if (query != searchBox.getText().trim())
+        return;
+
+    isSearchingMode = true;
+    fileItems.clear();
+    for (const auto& f : results)
+    {
+        FileItem item;
+        item.filePath = f.filePath;
+        item.folderPath = f.folderPath;
+        item.name = f.name;
+        item.ext = f.ext;
+        item.size = f.size;
+        fileItems.push_back(item);
+    }
+    filesListBox.updateContent();
+    filesListBox.repaint();
+    filesHeaderLabel.setText("SEARCH: \"" + query + "\" (" + juce::String(fileItems.size()) + ")",
+                             juce::dontSendNotification);
+}
+
 void SampleBrowserModalComponent::performSearch(const juce::String& query)
 {
     const auto trimmed = query.trim();
@@ -492,6 +573,9 @@ void SampleBrowserModalComponent::performSearch(const juce::String& query)
 
 void SampleBrowserModalComponent::navigateToFolder(const juce::String& folderPath)
 {
+    stopTimer();
+    searchRequest.fetch_add(1, std::memory_order_acq_rel);
+    isSearchingMode = false;
     currentBrowsedPath = folderPath;
     currentDisplayedFolderPath = folderPath;
     juce::File f(folderPath);
@@ -747,6 +831,13 @@ void SampleBrowserModalComponent::scanFinished(int /*rootId*/, int totalFiles, i
         refreshFolders(currentBrowsedPath);
         refreshFiles(currentBrowsedPath);
     }
+}
+
+void SampleBrowserModalComponent::scanFailed(int rootId, const juce::String& error)
+{
+    juce::ignoreUnused(rootId);
+    scannerStatusLabel.setText(error, juce::dontSendNotification);
+    juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon, "Sample Library", error);
 }
 
 void SampleBrowserModalComponent::allScansFinished()

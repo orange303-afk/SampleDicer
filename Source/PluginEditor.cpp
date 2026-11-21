@@ -1093,6 +1093,12 @@ void SlotView::updateRangeFromMouse(const juce::MouseEvent& event)
 
 void SlotView::mouseDown(const juce::MouseEvent& event)
 {
+    if (processor.isSampleMissing(slot) && file.getBounds().contains(event.getPosition()))
+    {
+        locateMissingSample();
+        return;
+    }
+
     if (waveformArea.contains(event.getPosition()) && thumbnail.getTotalLength() > 0.0)
     {
         dragTarget = markerAt(event.getPosition());
@@ -1279,6 +1285,23 @@ void SlotView::filesDropped(const juce::StringArray& files, int, int)
     if (!files.isEmpty() && processor.loadSample(slot, juce::File(files[0]))) refresh();
 }
 
+void SlotView::locateMissingSample()
+{
+    const juce::File missing(processor.missingSamplePath(slot));
+    locateChooser = std::make_unique<juce::FileChooser>("Locate missing sample",
+                                                       missing.getParentDirectory(),
+                                                       "*.wav;*.aif;*.aiff;*.flac;*.mp3;*.ogg");
+    locateChooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+        [safe = juce::Component::SafePointer<SlotView>(this)](const juce::FileChooser& chooser)
+        {
+            if (safe == nullptr) return;
+            const auto result = chooser.getResult();
+            if (result.existsAsFile() && safe->processor.locateMissingSample(safe->slot, result))
+                safe->refresh();
+            safe->locateChooser.reset();
+        });
+}
+
 void SlotView::refresh()
 {
     const auto current = processor.sampleFile(slot);
@@ -1304,7 +1327,9 @@ void SlotView::refresh()
         displayedSampleName = name;
         file.setText(glitchVisuals ? makeZalgoText(name, glitchSeed + 0x51ed270bu) : name,
                      juce::dontSendNotification);
-        file.setTooltip(current.existsAsFile() ? current.getFullPathName() : juce::String());
+            file.setTooltip(processor.isSampleMissing(slot)
+                            ? "Missing file - click to locate: " + processor.missingSamplePath(slot)
+                            : current.existsAsFile() ? current.getFullPathName() : juce::String());
     }
     if (current != displayedFile)
     {
@@ -1372,7 +1397,7 @@ SampleDicerAudioProcessorEditor::SampleDicerAudioProcessorEditor(SampleDicerAudi
     if (processor.wrapperType == juce::AudioProcessor::wrapperType_Standalone)
     {
         quickExportButton.onClick = [this] { quickExport(); };
-        quickExportButton.setTooltip("Render the current four-slot sound to the configured export folder");
+        quickExportButton.setTooltip("Render one C4 trigger of the current four-slot sound (Burst is ignored) to the configured export folder");
         content.addAndMakeVisible(quickExportButton);
     }
     masterLabel.setText("MASTER", juce::dontSendNotification);
@@ -1537,6 +1562,12 @@ SampleDicerAudioProcessorEditor::~SampleDicerAudioProcessorEditor()
 
 void SampleDicerAudioProcessorEditor::quickExport()
 {
+    if (processor.isExporting())
+    {
+        processor.cancelQuickExport(activeExportJob);
+        quickExportButton.setButtonText("CANCELLING...");
+        return;
+    }
     bool hasSample = false;
     for (int slot = 0; slot < 4; ++slot) hasSample = hasSample || processor.sampleFile(slot).existsAsFile();
     if (!hasSample)
@@ -1607,17 +1638,39 @@ void SampleDicerAudioProcessorEditor::exportToConfiguredDirectory()
         destination = folder.getChildFile(stem + extension);
         if (!destination.exists()) break;
     }
-    juce::String error;
-    if (!processor.renderCurrentSoundToFile(destination, format == "aif", error))
+    exportRunning = true;
+    quickExportButton.setButtonText("CANCEL EXPORT");
+    quickExportButton.setTooltip("Click again to cancel the export");
+    activeExportJob = processor.startQuickExport(destination, format == "aif",
+        [safeEditor = juce::Component::SafePointer<SampleDicerAudioProcessorEditor>(this), number]
+        (const OfflineExporter::FileResult& result)
+        {
+            if (safeEditor == nullptr) return;
+            auto& editor = *safeEditor;
+            editor.exportRunning = false;
+            editor.activeExportJob = 0;
+            editor.quickExportButton.setButtonText("QUICK EXPORT");
+            editor.quickExportButton.setTooltip("Render one C4 trigger of the current four-slot sound (Burst is ignored) to the configured export folder");
+            if (! result.success)
+            {
+                if (! result.cancelled && result.error.isNotEmpty())
+                    juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon, "Quick Export", result.error);
+                return;
+            }
+            juce::PropertiesFile completedSettings(updateSettingsOptions());
+            completedSettings.setValue("exportNextNumber", number + 1);
+            completedSettings.saveIfNeeded();
+            editor.quickExportButton.setButtonText("EXPORTED \xe2\x9c\x93");
+            editor.quickExportButton.setTooltip(result.destination.getFullPathName());
+            editor.exportStatusFrames = 90;
+            if (result.clipped)
+                juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon, "Quick Export", result.error);
+        });
+    if (activeExportJob == 0)
     {
-        juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon, "Quick Export", error);
-        return;
+        exportRunning = false;
+        quickExportButton.setButtonText("QUICK EXPORT");
     }
-    settings.setValue("exportNextNumber", number + 1);
-    settings.saveIfNeeded();
-    quickExportButton.setButtonText("EXPORTED \xe2\x9c\x93");
-    quickExportButton.setTooltip(destination.getFullPathName());
-    exportStatusFrames = 90;
 }
 
 void SampleDicerAudioProcessorEditor::showOptions()
@@ -1922,7 +1975,14 @@ void SampleDicerAudioProcessorEditor::timerCallback()
     if (exportStatusFrames > 0 && --exportStatusFrames == 0)
     {
         quickExportButton.setButtonText("QUICK EXPORT");
-        quickExportButton.setTooltip("Render the current four-slot sound to the configured export folder");
+        quickExportButton.setTooltip("Render one C4 trigger of the current four-slot sound (Burst is ignored) to the configured export folder");
+    }
+    if (const auto loadError = processor.takeLoadError(); loadError.isNotEmpty())
+        juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon, "Sample Load", loadError);
+    if (exportStatusFrames == 0 && processor.isExporting() != exportRunning)
+    {
+        exportRunning = processor.isExporting();
+        quickExportButton.setButtonText(exportRunning ? "CANCEL EXPORT" : "QUICK EXPORT");
     }
     const auto glitchEnabled = processor.state.getRawParameterValue("global.glitchMode")->load() > 0.5f;
     if (glitchEnabled != glitchModeWasEnabled)

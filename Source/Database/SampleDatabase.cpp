@@ -14,6 +14,12 @@ SampleDatabase::SampleDatabase()
     open();
 }
 
+SampleDatabase::SampleDatabase(const juce::File& databaseFile)
+    : databaseFileOverride(databaseFile)
+{
+    open();
+}
+
 SampleDatabase::~SampleDatabase()
 {
     close();
@@ -48,7 +54,7 @@ bool SampleDatabase::open()
     if (db != nullptr)
         return true;
 
-    auto dbFile = getDatabaseFile();
+    auto dbFile = databaseFileOverride != juce::File {} ? databaseFileOverride : getDatabaseFile();
     dbFile.getParentDirectory().createDirectory();
 
     int rc = sqlite3_open_v2(dbFile.getFullPathName().toUTF8(), &db,
@@ -63,6 +69,7 @@ bool SampleDatabase::open()
     sqlite3_exec(db, "PRAGMA journal_mode = WAL;", nullptr, nullptr, nullptr);
     sqlite3_exec(db, "PRAGMA synchronous = NORMAL;", nullptr, nullptr, nullptr);
     sqlite3_exec(db, "PRAGMA foreign_keys = ON;", nullptr, nullptr, nullptr);
+    sqlite3_busy_timeout(db, 1000);
 
     return createTables();
 }
@@ -254,6 +261,15 @@ static juce::String cleanFolderPath(juce::String path)
     return path;
 }
 
+static juce::String escapeLikeLiteral(const juce::String& value)
+{
+    auto escaped = value;
+    escaped = escaped.replace("\\", "\\\\");
+    escaped = escaped.replace("%", "\\%");
+    escaped = escaped.replace("_", "\\_");
+    return escaped;
+}
+
 bool SampleDatabase::hasFolder(const juce::File& folder)
 {
     const juce::ScopedLock sl(lock);
@@ -377,10 +393,10 @@ std::vector<FileRecord> SampleDatabase::getAllFilesInFolderRecursiveRecords(cons
         return results;
 
     const auto cleanP = cleanFolderPath(folderPath);
-    const auto subPattern = cleanP + "/%";
+    const auto subPattern = escapeLikeLiteral(cleanP) + "/%";
 
     sqlite3_stmt* stmt = nullptr;
-    const char* sql = "SELECT id, root_id, folder_path, file_path, name, ext, size, mod_time FROM files WHERE folder_path = ? OR folder_path LIKE ? ORDER BY name COLLATE NOCASE;";
+    const char* sql = "SELECT id, root_id, folder_path, file_path, name, ext, size, mod_time FROM files WHERE folder_path = ? OR folder_path LIKE ? ESCAPE '\\' ORDER BY name COLLATE NOCASE;";
     if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) == SQLITE_OK)
     {
         sqlite3_bind_text(stmt, 1, cleanP.toUTF8(), -1, SQLITE_TRANSIENT);
@@ -411,10 +427,10 @@ juce::Array<juce::File> SampleDatabase::getAllFilesInFolderRecursive(const juce:
         return results;
 
     const auto cleanP = cleanFolderPath(folder.getFullPathName());
-    const auto subPattern = cleanP + "/%";
+    const auto subPattern = escapeLikeLiteral(cleanP) + "/%";
 
     sqlite3_stmt* stmt = nullptr;
-    const char* sql = "SELECT file_path FROM files WHERE folder_path = ? OR folder_path LIKE ? ORDER BY name COLLATE NOCASE;";
+    const char* sql = "SELECT file_path FROM files WHERE folder_path = ? OR folder_path LIKE ? ESCAPE '\\' ORDER BY name COLLATE NOCASE;";
     if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) == SQLITE_OK)
     {
         sqlite3_bind_text(stmt, 1, cleanP.toUTF8(), -1, SQLITE_TRANSIENT);
@@ -480,9 +496,9 @@ std::vector<FileRecord> SampleDatabase::searchFiles(const juce::String& query, i
     if (db == nullptr || query.trim().isEmpty())
         return results;
 
-    const auto searchPattern = "%" + query.trim() + "%";
+    const auto searchPattern = "%" + escapeLikeLiteral(query.trim()) + "%";
     sqlite3_stmt* stmt = nullptr;
-    const char* sql = "SELECT id, root_id, folder_path, file_path, name, ext, size, mod_time FROM files WHERE name LIKE ? ORDER BY name COLLATE NOCASE LIMIT ?;";
+    const char* sql = "SELECT id, root_id, folder_path, file_path, name, ext, size, mod_time FROM files WHERE name LIKE ? ESCAPE '\\' ORDER BY name COLLATE NOCASE LIMIT ?;";
     if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) == SQLITE_OK)
     {
         sqlite3_bind_text(stmt, 1, searchPattern.toUTF8(), -1, SQLITE_TRANSIENT);
@@ -631,6 +647,132 @@ bool SampleDatabase::isSupportedAudioExtension(const juce::String& ext)
 bool SampleDatabase::isSupportedAudioFile(const juce::File& file)
 {
     return isSupportedAudioExtension(file.getFileExtension());
+}
+
+
+bool SampleDatabase::publishScan(int rootId,
+                                 const std::vector<FolderRecord>& folders,
+                                 const std::vector<FileRecord>& files,
+                                 int totalFiles,
+                                 int totalFolders,
+                                 int64_t lastScanned)
+{
+    const juce::ScopedLock sl(lock);
+    if (db == nullptr)
+        return false;
+
+    if (sqlite3_exec(db, "BEGIN IMMEDIATE TRANSACTION;", nullptr, nullptr, nullptr) != SQLITE_OK)
+        return false;
+
+    auto rollback = [this]
+    {
+        sqlite3_exec(db, "ROLLBACK;", nullptr, nullptr, nullptr);
+        return false;
+    };
+
+    {
+        sqlite3_stmt* stmt = nullptr;
+        if (sqlite3_prepare_v2(db, "DELETE FROM files WHERE root_id = ?;", -1, &stmt, nullptr) != SQLITE_OK)
+            return rollback();
+
+        sqlite3_bind_int(stmt, 1, rootId);
+        const auto result = sqlite3_step(stmt);
+        sqlite3_finalize(stmt);
+        if (result != SQLITE_DONE)
+            return rollback();
+    }
+
+    {
+        sqlite3_stmt* stmt = nullptr;
+        if (sqlite3_prepare_v2(db, "DELETE FROM folders WHERE root_id = ?;", -1, &stmt, nullptr) != SQLITE_OK)
+            return rollback();
+
+        sqlite3_bind_int(stmt, 1, rootId);
+        const auto result = sqlite3_step(stmt);
+        sqlite3_finalize(stmt);
+        if (result != SQLITE_DONE)
+            return rollback();
+    }
+
+    sqlite3_stmt* folderStmt = nullptr;
+    if (sqlite3_prepare_v2(db,
+            "INSERT INTO folders (root_id, path, parent_path, name, file_count, subfolder_count) VALUES (?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(path) DO UPDATE SET parent_path=excluded.parent_path, name=excluded.name, "
+            "file_count=excluded.file_count, subfolder_count=excluded.subfolder_count "
+            "WHERE folders.root_id = excluded.root_id;",
+            -1, &folderStmt, nullptr) != SQLITE_OK)
+        return rollback();
+
+    for (const auto& folder : folders)
+    {
+        sqlite3_bind_int(folderStmt, 1, rootId);
+        sqlite3_bind_text(folderStmt, 2, folder.path.toUTF8(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(folderStmt, 3, folder.parentPath.toUTF8(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(folderStmt, 4, folder.name.toUTF8(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_int(folderStmt, 5, folder.fileCount);
+        sqlite3_bind_int(folderStmt, 6, folder.subfolderCount);
+
+        if (sqlite3_step(folderStmt) != SQLITE_DONE)
+        {
+            sqlite3_finalize(folderStmt);
+            return rollback();
+        }
+
+        sqlite3_reset(folderStmt);
+    }
+    sqlite3_finalize(folderStmt);
+
+    sqlite3_stmt* fileStmt = nullptr;
+    if (sqlite3_prepare_v2(db,
+            "INSERT INTO files (root_id, folder_path, file_path, name, ext, size, mod_time) VALUES (?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(file_path) DO UPDATE SET folder_path=excluded.folder_path, name=excluded.name, "
+            "ext=excluded.ext, size=excluded.size, mod_time=excluded.mod_time "
+            "WHERE files.root_id = excluded.root_id;",
+            -1, &fileStmt, nullptr) != SQLITE_OK)
+        return rollback();
+
+    for (const auto& file : files)
+    {
+        sqlite3_bind_int(fileStmt, 1, rootId);
+        sqlite3_bind_text(fileStmt, 2, file.folderPath.toUTF8(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(fileStmt, 3, file.filePath.toUTF8(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(fileStmt, 4, file.name.toUTF8(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(fileStmt, 5, file.ext.toUTF8(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_int64(fileStmt, 6, file.size);
+        sqlite3_bind_int64(fileStmt, 7, file.modTime);
+
+        if (sqlite3_step(fileStmt) != SQLITE_DONE)
+        {
+            sqlite3_finalize(fileStmt);
+            return rollback();
+        }
+
+        sqlite3_reset(fileStmt);
+    }
+    sqlite3_finalize(fileStmt);
+
+    {
+        sqlite3_stmt* stmt = nullptr;
+        if (sqlite3_prepare_v2(db,
+                "UPDATE connected_roots SET total_files = ?, total_folders = ?, last_scanned = ? WHERE id = ?;",
+                -1, &stmt, nullptr) != SQLITE_OK)
+            return rollback();
+
+        sqlite3_bind_int(stmt, 1, totalFiles);
+        sqlite3_bind_int(stmt, 2, totalFolders);
+        sqlite3_bind_int64(stmt, 3, lastScanned);
+        sqlite3_bind_int(stmt, 4, rootId);
+        const auto result = sqlite3_step(stmt);
+        sqlite3_finalize(stmt);
+
+        if (result != SQLITE_DONE)
+            return rollback();
+    }
+
+    if (sqlite3_exec(db, "COMMIT;", nullptr, nullptr, nullptr) != SQLITE_OK)
+        return rollback();
+
+    return true;
 }
 
 bool SampleDatabase::exportDatabase(const juce::File& destinationFile)
