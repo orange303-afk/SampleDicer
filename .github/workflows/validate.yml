@@ -1,0 +1,119 @@
+name: Validate
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    paths:
+      - "Source/**"
+      - "Tests/**"
+      - "CMakeLists.txt"
+      - ".github/workflows/validate.yml"
+  workflow_dispatch:
+
+jobs:
+  macos:
+    runs-on: macos-14
+    env:
+      PLUGINVAL_VERSION: "1.0.3"
+    steps:
+      - name: Check out source and JUCE
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+          -DSAMPLEDICER_BUILD_TESTS=ON
+          -DSAMPLEDICER_INSTALL_AFTER_BUILD=OFF
+
+      - name: Build plug-ins and tests
+        run: cmake --build build --target SampleDicer_VST3 SampleDicer_AU SampleDicer_Standalone SampleDicerTests
+
+      - name: Run unit tests
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Verify universal binaries
+        run: |
+          for binary in \
+            "build/SampleDicer_artefacts/Release/VST3/Sample Dicer.vst3/Contents/MacOS/Sample Dicer" \
+            "build/SampleDicer_artefacts/Release/AU/Sample Dicer.component/Contents/MacOS/Sample Dicer" \
+            "build/SampleDicer_artefacts/Release/Standalone/Sample Dicer.app/Contents/MacOS/Sample Dicer"; do
+            archs="$(lipo -archs "$binary")"
+            echo "$binary: $archs"
+            echo "$archs" | grep -q arm64
+            echo "$archs" | grep -q x86_64
+          done
+
+      - name: Validate AU
+        run: |
+          mkdir -p "$HOME/Library/Audio/Plug-Ins/Components"
+          rm -rf "$HOME/Library/Audio/Plug-Ins/Components/Sample Dicer.component"
+          cp -R "build/SampleDicer_artefacts/Release/AU/Sample Dicer.component" "$HOME/Library/Audio/Plug-Ins/Components/"
+          auval -v aumu Sdcr SmDc
+
+      - name: Install pluginval
+        run: |
+          curl -fsSL -o pluginval.zip "https://github.com/Tracktion/pluginval/releases/download/v${PLUGINVAL_VERSION}/pluginval_macOS.zip"
+          unzip -q pluginval.zip -d pluginval
+
+      - name: Validate VST3
+        run: >
+          ./pluginval/pluginval.app/Contents/MacOS/pluginval
+          --strictness-level 5
+          --validate "build/SampleDicer_artefacts/Release/VST3/Sample Dicer.vst3"
+
+      - name: Upload validator logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-validator-logs
+          path: |
+            ~/Library/Logs/DiagnosticReports/**
+            **/*.log
+
+  windows:
+    runs-on: windows-2022
+    env:
+      PLUGINVAL_VERSION: "1.0.3"
+    steps:
+      - name: Check out source and JUCE
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Configure
+        run: >
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+          -DSAMPLEDICER_BUILD_TESTS=ON
+          -DSAMPLEDICER_INSTALL_AFTER_BUILD=OFF
+
+      - name: Build plug-ins and tests
+        run: cmake --build build --config Release --target SampleDicer_VST3 SampleDicer_Standalone SampleDicerTests
+
+      - name: Run unit tests
+        run: ctest --test-dir build -C Release --output-on-failure
+
+      - name: Install pluginval
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://github.com/Tracktion/pluginval/releases/download/v$env:PLUGINVAL_VERSION/pluginval_Windows.zip" -OutFile pluginval.zip
+          Expand-Archive -Path pluginval.zip -DestinationPath pluginval
+
+      - name: Validate VST3
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem -Path pluginval -Recurse -Filter pluginval.exe | Select-Object -First 1
+          & $exe.FullName --strictness-level 5 --validate "build/SampleDicer_artefacts/Release/VST3/Sample Dicer.vst3"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload validator logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-validator-logs
+          path: |
+            **/*.log

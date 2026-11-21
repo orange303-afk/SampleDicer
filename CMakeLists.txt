@@ -7,7 +7,7 @@ else()
   message(FATAL_ERROR "JUCE not found. Clone it into ./JUCE")
 endif()
 
-set(vst3_auto_manifest FALSE)
+set(vst3_auto_manifest TRUE)
 
 option(SAMPLEDICER_BUILD_TESTS "Build the Sample Dicer unit test runner" OFF)
 option(SAMPLEDICER_INSTALL_AFTER_BUILD "Copy built plug-ins into the system plug-in folder" OFF)

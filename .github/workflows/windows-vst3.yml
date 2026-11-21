@@ -3,11 +3,8 @@ name: Windows VST3
 on:
   workflow_dispatch:
   push:
-    branches: [main]
-    paths:
-      - "Source/**"
-      - "CMakeLists.txt"
-      - ".github/workflows/windows-vst3.yml"
+    tags:
+      - "v*"
 
 jobs:
   build-windows-vst3:
@@ -25,24 +22,33 @@ jobs:
       - name: Build VST3 and Standalone
         run: cmake --build build --config Release --target SampleDicer_VST3 SampleDicer_Standalone
 
+      - name: Read project version
+        id: version
+        shell: pwsh
+        run: |
+          $cmake = Get-Content CMakeLists.txt -Raw
+          $version = [regex]::Match($cmake, 'project\(SampleDicer VERSION ([0-9.]+)').Groups[1].Value
+          if (-not $version) { throw "Could not read the project version from CMakeLists.txt" }
+          "value=$version" >> $env:GITHUB_OUTPUT
+
       - name: Package VST3
         shell: pwsh
         run: |
           Compress-Archive `
             -Path "build/SampleDicer_artefacts/Release/VST3/Sample Dicer.vst3" `
-            -DestinationPath "Sample-Dicer-1.6.0-Windows-x64-VST3.zip"
+            -DestinationPath "Sample-Dicer-${{ steps.version.outputs.value }}-Windows-x64-VST3.zip"
 
       - name: Package All Windows Artifacts
         shell: pwsh
         run: |
           Compress-Archive `
             -Path "build/SampleDicer_artefacts/Release/VST3/Sample Dicer.vst3", "build/SampleDicer_artefacts/Release/Standalone/Sample Dicer.exe" `
-            -DestinationPath "Sample-Dicer-1.6.0-Windows-x64.zip"
+            -DestinationPath "Sample-Dicer-${{ steps.version.outputs.value }}-Windows-x64.zip"
 
       - name: Store workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Sample-Dicer-1.6.0-Windows-x64
+          name: Sample-Dicer-${{ steps.version.outputs.value }}-Windows-x64
           path: |
-            Sample-Dicer-1.6.0-Windows-x64.zip
-            Sample-Dicer-1.6.0-Windows-x64-VST3.zip
+            Sample-Dicer-${{ steps.version.outputs.value }}-Windows-x64.zip
+            Sample-Dicer-${{ steps.version.outputs.value }}-Windows-x64-VST3.zip
