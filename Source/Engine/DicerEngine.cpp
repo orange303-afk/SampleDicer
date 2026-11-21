@@ -26,8 +26,10 @@ void DicerEngine::process(juce::AudioBuffer<float>& output,
         stopAllVoices();
 
     const auto& auditionState = sampleStates[SampleExchange::auditionTarget];
-    if (auditionState.data != auditionData)
+    if (auditionState.generation != auditionSeenGeneration)
     {
+        auditionSeenGeneration = auditionState.generation;
+
         if (auditionState.data == nullptr)
         {
             if (auditionData != nullptr)
@@ -82,12 +84,6 @@ void DicerEngine::process(juce::AudioBuffer<float>& output,
     renderAudition(output);
 }
 
-void DicerEngine::applyMidiEvents(const juce::MidiBuffer& midi,
-                                  const ParameterSnapshot& parameters) noexcept
-{
-    for (const auto metadata : midi)
-        handleMidiMessage(metadata.getMessage(), parameters);
-}
 
 bool DicerEngine::hasActiveOutput() const noexcept
 {
@@ -240,17 +236,23 @@ RenderSnapshot DicerEngine::captureRenderSnapshot(const ParameterSnapshot& param
 
     for (int slot = 0; slot < 4; ++slot)
     {
-        juce::AudioBuffer<float> audio;
-        double sourceRate = sampleRate;
-        if (! exchange.copyPublished(slot, audio, sourceRate) || audio.getNumSamples() < 2)
-            continue;
-
-        snapshot.samples[static_cast<size_t>(slot)] = std::make_unique<SampleData>();
-        snapshot.samples[static_cast<size_t>(slot)]->audio = std::move(audio);
-        snapshot.samples[static_cast<size_t>(slot)]->sourceRate = sourceRate;
+        auto data = exchange.pinPublished(slot);
+        if (data != nullptr && data->audio.getNumSamples() > 1)
+            snapshot.samples[static_cast<size_t>(slot)] = std::move(data);
     }
 
     return snapshot;
+}
+
+void DicerEngine::setPreloadedSample(int slotIndex, const SampleData* data) noexcept
+{
+    if (! juce::isPositiveAndBelow(slotIndex, SampleExchange::slotCount))
+        return;
+
+    auto& state = sampleStates[static_cast<size_t>(slotIndex)];
+    state.data = data;
+    state.index = -1;
+    state.generation += 1;
 }
 
 void DicerEngine::reclaimSamples()
@@ -278,26 +280,12 @@ void DicerEngine::clearSample(int slotIndex) noexcept
         exchange.publishClear(slotIndex);
 }
 
-bool DicerEngine::hasSample(int slotIndex) const noexcept
-{
-    if (! juce::isPositiveAndBelow(slotIndex, SampleExchange::slotCount))
-        return false;
-
-    const auto& state = sampleStates[static_cast<size_t>(slotIndex)];
-    return state.data != nullptr && state.data->audio.getNumSamples() > 1;
-}
 
 bool DicerEngine::hasPublishedSample(int slotIndex) const
 {
     return exchange.hasPublished(slotIndex);
 }
 
-uint32_t DicerEngine::sampleGeneration(int slotIndex) const noexcept
-{
-    return juce::isPositiveAndBelow(slotIndex, SampleExchange::slotCount)
-        ? sampleStates[static_cast<size_t>(slotIndex)].generation
-        : 0u;
-}
 
 float DicerEngine::playheadPosition(int slotIndex) const noexcept
 {
@@ -306,10 +294,6 @@ float DicerEngine::playheadPosition(int slotIndex) const noexcept
         : -1.0f;
 }
 
-void DicerEngine::copySample(int slotIndex, juce::AudioBuffer<float>& destination, double& sourceRate) const
-{
-    exchange.copyPublished(slotIndex, destination, sourceRate);
-}
 
 void DicerEngine::stopAllVoices() noexcept
 {

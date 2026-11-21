@@ -19,6 +19,7 @@ public:
         virtual void scanStarted(int /*rootId*/, const juce::String& /*rootName*/) {}
         virtual void scanProgress(int /*rootId*/, int /*count*/, float /*progress*/, const juce::String& /*currentDir*/) {}
         virtual void scanFinished(int /*rootId*/, int /*totalFiles*/, int /*totalFolders*/, bool /*cancelled*/) {}
+        virtual void scanFailed(int /*rootId*/, const juce::String& /*error*/) {}
         virtual void allScansFinished() {}
     };
 
@@ -35,6 +36,7 @@ public:
     void cancelScan();
 
     bool isScanning() const { return scanning.load(); }
+    SampleDatabase& getDatabase() const noexcept { return database; }
     int getFilesFound() const { return filesFound.load(); }
     juce::String getCurrentFolder() const;
     float getProgress() const { return currentProgress.load(); }
@@ -45,6 +47,7 @@ private:
     void notifyScanStarted(int rootId, const juce::String& name);
     void notifyScanProgress(int rootId, int files, float prog, const juce::String& dir);
     void notifyScanFinished(int rootId, int totalFiles, int totalFolders, bool cancelled);
+    void notifyScanFailed(int rootId, const juce::String& error);
     void notifyAllScansFinished();
 
     juce::ListenerList<Listener> listeners;
@@ -57,6 +60,8 @@ private:
 
     SampleDatabase& database;
     juce::CriticalSection queueLock;
+    juce::WaitableEvent wakeEvent;
+    std::atomic<bool> cancelRequested { false };
     std::queue<int> rootQueue;
     std::set<int> queuedRoots;
 

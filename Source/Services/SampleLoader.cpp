@@ -172,20 +172,31 @@ void SampleLoader::decodeAndPublish(const Job& job)
     }
 
     const auto channels = juce::jmin(2, sourceChannels);
-    const auto approximateBytes = sourceLength
+    auto samplesToRead = sourceLength;
+    if (job.target == SampleExchange::auditionTarget)
+        samplesToRead = juce::jmin(samplesToRead, static_cast<juce::int64>(reader->sampleRate * 60.0));
+
+    const auto approximateBytes = samplesToRead
         * static_cast<juce::int64>(channels)
         * static_cast<juce::int64>(sizeof(float));
 
-    if (approximateBytes > perSampleBudgetBytes || sourceLength > std::numeric_limits<int>::max())
+    if (approximateBytes > perSampleBudgetBytes || samplesToRead > std::numeric_limits<int>::max())
     {
         postCompletion({ job.target, job.request, false,
                          "The sample is too long to load into memory.", job.file });
         return;
     }
 
+    if (exchange.allocatedAudioBytes() + approximateBytes > totalBudgetBytes)
+    {
+        postCompletion({ job.target, job.request, false,
+                         "Not enough memory is available for another sample.", job.file });
+        return;
+    }
+
     SampleData data;
-    data.audio.setSize(channels, static_cast<int>(sourceLength));
-    if (! reader->read(&data.audio, 0, static_cast<int>(sourceLength), 0, true, true))
+    data.audio.setSize(channels, static_cast<int>(samplesToRead));
+    if (! reader->read(&data.audio, 0, static_cast<int>(samplesToRead), 0, true, true))
     {
         postCompletion({ job.target, job.request, false, "The sample file could not be decoded.", job.file });
         return;
@@ -193,23 +204,27 @@ void SampleLoader::decodeAndPublish(const Job& job)
 
     data.sourceRate = reader->sampleRate;
 
-    if (! isLatest(job))
-        return;
-
-    const auto index = exchange.allocate(std::move(data), totalBudgetBytes);
-    if (index < 0)
     {
-        postCompletion({ job.target, job.request, false,
-                         "Not enough memory is available for another sample.", job.file });
-        return;
-    }
+        const juce::ScopedLock guard(jobLock);
 
-    if (! exchange.publish(job.target, index))
-    {
-        exchange.discard(index);
-        postCompletion({ job.target, job.request, false,
-                         "The sample could not be published to the audio engine.", job.file });
-        return;
+        if (latestRequests[static_cast<size_t>(job.target)] != job.request)
+            return;
+
+        const auto index = exchange.allocate(std::move(data), totalBudgetBytes);
+        if (index < 0)
+        {
+            postCompletion({ job.target, job.request, false,
+                             "Not enough memory is available for another sample.", job.file });
+            return;
+        }
+
+        if (! exchange.publish(job.target, index))
+        {
+            exchange.discard(index);
+            postCompletion({ job.target, job.request, false,
+                             "The sample could not be published to the audio engine.", job.file });
+            return;
+        }
     }
 
     postCompletion({ job.target, job.request, true, {}, job.file });

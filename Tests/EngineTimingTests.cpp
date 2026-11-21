@@ -105,9 +105,11 @@ public:
         testNoteOffsets();
         testSameOffsetOrdering();
         testRepeatedChannelNotes();
+        testCrossChannelNoteOff();
         testAllSoundOffImmediate();
         testVariableAndZeroBlocks();
         testBurstBlockInvariant();
+        testBurstAttackPositions();
     }
 
 private:
@@ -235,6 +237,64 @@ private:
 
         expectEquals(static_cast<int>(small.size()), 4096);
         expectEquals(static_cast<int>(large.size()), 4096);
+
+        float maximumDifference = 0.0f;
+        for (size_t i = 0; i < juce::jmin(small.size(), large.size()); ++i)
+            maximumDifference = juce::jmax(maximumDifference, std::abs(small[i] - large[i]));
+
+        expect(maximumDifference <= 1.0e-6f);
+    }
+
+
+    void testCrossChannelNoteOff()
+    {
+        beginTest("Note off on one channel does not release another channel's note");
+
+        DicerEngine engine;
+        prepareWithOneSecondSample(engine, 512);
+        const auto parameters = makeParameters();
+
+        {
+            juce::AudioBuffer<float> buffer(2, 512);
+            juce::MidiBuffer midi;
+            midi.addEvent(juce::MidiMessage::noteOn(1, 60, static_cast<juce::uint8>(100)), 0);
+            midi.addEvent(juce::MidiMessage::noteOn(2, 64, static_cast<juce::uint8>(100)), 0);
+            midi.addEvent(juce::MidiMessage::noteOff(1, 60), 100);
+            engine.process(buffer, midi, parameters);
+            expect(peakBetween(buffer, 400, 512) > 0.05f);
+        }
+
+        {
+            juce::AudioBuffer<float> buffer(2, 512);
+            juce::MidiBuffer midi;
+            midi.addEvent(juce::MidiMessage::noteOff(2, 64), 0);
+            engine.process(buffer, midi, parameters);
+            expectEquals(peakBetween(buffer, 0, 512), 0.0f);
+        }
+    }
+
+    void testBurstAttackPositions()
+    {
+        beginTest("Burst attacks land at the same samples for small and large blocks");
+
+        auto parameters = makeParameters();
+        parameters.global.burst = true;
+        parameters.global.burstRate = 30.0f;
+
+        const std::vector<TimedEvent> events {
+            { 0, juce::MidiMessage::noteOn(1, 60, static_cast<juce::uint8>(100)) }
+        };
+
+        DicerEngine smallBlocks;
+        prepareWithOneSecondSample(smallBlocks, 32);
+        const auto small = renderInBlocks(smallBlocks, parameters, events, 32, 96000);
+
+        DicerEngine largeBlocks;
+        prepareWithOneSecondSample(largeBlocks, 512);
+        const auto large = renderInBlocks(largeBlocks, parameters, events, 512, 96000);
+
+        expectEquals(static_cast<int>(small.size()), static_cast<int>(large.size()));
+        expect(largeBlocks.triggeredNoteCount() > 10);
 
         float maximumDifference = 0.0f;
         for (size_t i = 0; i < juce::jmin(small.size(), large.size()); ++i)

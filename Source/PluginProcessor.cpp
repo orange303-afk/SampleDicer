@@ -78,7 +78,7 @@ bool SampleDicerAudioProcessor::loadSample(int s,const juce::File& f){
   slots[(size_t)s].fromRestore=false;
   slots[(size_t)s].loadRequest=sampleLoader.requestLoad(s,f);
   return true;}
-void SampleDicerAudioProcessor::clearSample(int s){if(!juce::isPositiveAndBelow(s,4))return;engine.clearSample(s);slots[(size_t)s].file=juce::File{};slots[(size_t)s].missing=false;slots[(size_t)s].missingPath.clear();slots[(size_t)s].fromRestore=false;slots[(size_t)s].loadRequest=0;state.state.setProperty("file"+juce::String(s+1),juce::String{},nullptr);}
+void SampleDicerAudioProcessor::clearSample(int s){if(!juce::isPositiveAndBelow(s,4))return;slots[(size_t)s].loadRequest=sampleLoader.requestClear(s);slots[(size_t)s].file=juce::File{};slots[(size_t)s].missing=false;slots[(size_t)s].missingPath.clear();slots[(size_t)s].fromRestore=false;slots[(size_t)s].loadRequest=0;state.state.setProperty("file"+juce::String(s+1),juce::String{},nullptr);}
 bool SampleDicerAudioProcessor::browse(int s,int direction){if(!juce::isPositiveAndBelow(s,4)||!slots[s].file.existsAsFile())return false;juce::Array<juce::File> fs;
   for(auto e:juce::RangedDirectoryIterator(slots[s].file.getParentDirectory(),false,"*.wav;*.aif;*.aiff;*.flac;*.mp3",juce::File::findFiles))fs.add(e.getFile());
   fs.sort();if(fs.isEmpty())return false;auto i=fs.indexOf(slots[s].file);i=(juce::jmax(0,i)+(direction<0?-1:1)+fs.size())%fs.size();return loadSample(s,fs[i]);}
@@ -121,34 +121,6 @@ void SampleDicerAudioProcessor::cancelQuickExport(juce::uint64 jobId)
 bool SampleDicerAudioProcessor::isExporting() const noexcept
 {
   return exporter.isRunning();
-}
-bool SampleDicerAudioProcessor::renderCurrentSoundToFile(const juce::File& destination, bool useAiff,
-                                                          juce::String& errorMessage)
-{
-  auto snapshot=buildRenderSnapshot();
-  if(!snapshot.hasAnySample()){errorMessage="Load at least one sample before exporting.";return false;}
-
-  const auto temp=destination.getSiblingFile("."+destination.getFileNameWithoutExtension()+"-"+juce::String(juce::Random::getSystemRandom().nextInt(1000000))+".part");
-  temp.deleteFile();
-  std::unique_ptr<juce::OutputStream> stream=temp.createOutputStream();
-  if(stream==nullptr){errorMessage="The export file cannot be created in the selected folder.";return false;}
-  std::unique_ptr<juce::AudioFormat> format=useAiff
-      ?std::unique_ptr<juce::AudioFormat>(new juce::AiffAudioFormat())
-      :std::unique_ptr<juce::AudioFormat>(new juce::WavAudioFormat());
-  const auto options=juce::AudioFormatWriterOptions{}.withSampleRate(snapshot.sampleRate).withNumChannels(2).withBitsPerSample(24);
-  auto writer=format->createWriterFor(stream,options);
-  if(writer==nullptr){errorMessage="The audio writer could not be created.";temp.deleteFile();return false;}
-
-  const auto result=OfflineExporter::render(snapshot,[&writer](const juce::AudioBuffer<float>& block){
-    return writer->writeFromAudioSampleBuffer(block,0,block.getNumSamples());
-  });
-  writer.reset();
-
-  if(!result.success){temp.deleteFile();errorMessage=result.error;return false;}
-  if(destination.existsAsFile()&&!destination.deleteFile()){temp.deleteFile();errorMessage="The existing export file cannot be replaced.";return false;}
-  if(!temp.moveFileTo(destination)){temp.deleteFile();errorMessage="The export file cannot be created in the selected folder.";return false;}
-  errorMessage=result.clipped?result.error:juce::String{};
-  return true;
 }
 
 juce::Array<juce::File> SampleDicerAudioProcessor::collectSampleCandidates(const juce::File& folder,const juce::File& exclude)const{
@@ -246,13 +218,24 @@ void SampleDicerAudioProcessor::handleAsyncUpdate()
   while(sampleLoader.popCompletion(completion))handleLoadCompletion(completion);
   engine.reclaimSamples();
 }
+juce::String SampleDicerAudioProcessor::takeLoadError()
+{
+  auto error=lastLoadError;
+  lastLoadError.clear();
+  return error;
+}
 void SampleDicerAudioProcessor::handleLoadCompletion(const SampleLoader::Completion& completion)
 {
   if(!juce::isPositiveAndBelow(completion.target,4))return;
   auto&slot=slots[(size_t)completion.target];
   if(completion.request!=slot.loadRequest)return;
   if(!completion.success){
-    if(!completion.file.existsAsFile()){slot.file=completion.file;slot.missing=true;slot.missingPath=completion.file.getFullPathName();}
+    lastLoadError=completion.error;
+    if(slot.fromRestore||!completion.file.existsAsFile()){
+      slot.file=completion.file;
+      slot.missing=true;
+      slot.missingPath=completion.file.getFullPathName();
+    }
     slot.fromRestore=false;
     return;
   }
@@ -309,7 +292,7 @@ void SampleDicerAudioProcessor::setStateInformation(const void*d,int z){
   if(!decoded.has_value())return;
   state.replaceState(decoded->state);
   engine.requestStopAllVoices();
-  for(int s=0;s<4;++s){engine.clearSample(s);slots[(size_t)s].file=juce::File{};slots[(size_t)s].missing=false;slots[(size_t)s].missingPath.clear();slots[(size_t)s].fromRestore=true;slots[(size_t)s].loadRequest=0;}
+  for(int s=0;s<4;++s){sampleLoader.requestClear(s);slots[(size_t)s].file=juce::File{};slots[(size_t)s].missing=false;slots[(size_t)s].missingPath.clear();slots[(size_t)s].fromRestore=true;slots[(size_t)s].loadRequest=0;}
   for(int s=0;s<4;++s){
     const auto path=decoded->files[(size_t)s];
     if(path.isEmpty()){slots[(size_t)s].loadRequest=sampleLoader.requestClear(s);slots[(size_t)s].fromRestore=false;continue;}

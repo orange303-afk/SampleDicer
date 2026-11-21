@@ -59,6 +59,11 @@ public:
         testWildcardsAreSearchLiterally();
         testOverlappingRootsKeepForeignRows();
         testCancelKeepsPublishedIndex();
+        testCancelAfterStagedFiles();
+        testFolderPathWildcardsAreLiteral();
+        testOverlappingRootsKeepOwnership();
+        testScannerSurvivesCancel();
+        testScannerSingletonUsesSharedDatabase();
     }
 
 private:
@@ -184,6 +189,144 @@ private:
 
         expectEquals(static_cast<int>(db.getFilesInFolder(parentOnlyFolder.getFullPathName()).size()), 1);
         expectEquals(static_cast<int>(db.getFilesInFolder(sharedFolder.getFullPathName()).size()), 1);
+    }
+
+
+    void testCancelAfterStagedFiles()
+    {
+        beginTest("Cancelling after more than a thousand staged files keeps the old index");
+
+        juce::TemporaryFile directory;
+        const auto folder = directory.getFile();
+        folder.createDirectory();
+
+        const auto rootFolder = folder.getChildFile("root");
+        rootFolder.createDirectory();
+        for (int dir = 0; dir < 200; ++dir)
+            writeEmptyFiles(rootFolder.getChildFile("dir" + juce::String(dir)), "s", 20);
+
+        const auto keepFolder = folder.getChildFile("keep");
+        keepFolder.createDirectory();
+
+        sampledicer::SampleDatabase db(folder.getChildFile("library.db"));
+        const auto root = db.addConnectedRoot(rootFolder);
+        expect(root > 0);
+        const auto keepFile = keepFolder.getChildFile("sentinel.wav");
+        expect(db.publishScan(root, { makeFolder(keepFolder, 1) }, { makeFile(keepFile, root) }, 1, 1, 10));
+
+        sampledicer::SampleScanner scanner(db);
+        scanner.startScan(root);
+        expect(waitUntil([&] { return scanner.getFilesFound() > 1000; }, 10000));
+        scanner.cancelScan();
+        expect(waitUntil([&] { return ! scanner.isScanning(); }, 10000));
+
+        expectEquals(static_cast<int>(db.getFilesInFolder(keepFolder.getFullPathName()).size()), 1);
+    }
+
+    void testFolderPathWildcardsAreLiteral()
+    {
+        beginTest("Folder paths with underscores are matched literally");
+
+        juce::TemporaryFile directory;
+        const auto folder = directory.getFile();
+        folder.createDirectory();
+
+        const auto rootFolder = folder.getChildFile("root");
+        rootFolder.createDirectory();
+
+        sampledicer::SampleDatabase db(folder.getChildFile("library.db"));
+        const auto root = db.addConnectedRoot(rootFolder);
+        expect(root > 0);
+
+        const auto literalFolder = rootFolder.getChildFile("Kick_01");
+        const auto siblingFolder = rootFolder.getChildFile("KickA01");
+        const auto literalFile = literalFolder.getChildFile("one.wav");
+        const auto siblingFile = siblingFolder.getChildFile("two.wav");
+
+        expect(db.publishScan(root,
+                              { makeFolder(literalFolder, 1), makeFolder(siblingFolder, 1) },
+                              { makeFile(literalFile, root), makeFile(siblingFile, root) },
+                              2, 2, 10));
+
+        const auto recursive = db.getAllFilesInFolderRecursive(literalFolder);
+        expectEquals(recursive.size(), 1);
+        if (recursive.size() == 1)
+            expect(recursive[0] == literalFile);
+    }
+
+    void testOverlappingRootsKeepOwnership()
+    {
+        beginTest("A nested scan does not steal rows owned by its parent root");
+
+        juce::TemporaryFile directory;
+        const auto folder = directory.getFile();
+        folder.createDirectory();
+
+        const auto parentFolder = folder.getChildFile("parent");
+        const auto nestedFolder = parentFolder.getChildFile("nested");
+        nestedFolder.createDirectory();
+
+        sampledicer::SampleDatabase db(folder.getChildFile("library.db"));
+        const auto parentRoot = db.addConnectedRoot(parentFolder);
+        const auto nestedRoot = db.addConnectedRoot(nestedFolder);
+        expect(parentRoot > 0);
+        expect(nestedRoot > 0);
+
+        const auto parentOnlyFolder = parentFolder.getChildFile("parentOnly");
+        const auto sharedFolder = nestedFolder.getChildFile("shared");
+        const auto parentOnlyFile = parentOnlyFolder.getChildFile("parent.wav");
+        const auto sharedFile = sharedFolder.getChildFile("shared.wav");
+
+        expect(db.publishScan(parentRoot,
+                              { makeFolder(parentOnlyFolder, 1), makeFolder(sharedFolder, 1) },
+                              { makeFile(parentOnlyFile, parentRoot), makeFile(sharedFile, parentRoot) },
+                              2, 2, 10));
+
+        expect(db.publishScan(nestedRoot,
+                              { makeFolder(sharedFolder, 1) },
+                              { makeFile(sharedFile, nestedRoot) },
+                              1, 1, 20));
+
+        const auto sharedRows = db.getFilesInFolder(sharedFolder.getFullPathName());
+        expectEquals(static_cast<int>(sharedRows.size()), 1);
+        if (sharedRows.size() == 1)
+            expectEquals(sharedRows[0].rootId, parentRoot);
+
+        sampledicer::RootFolderRecord parentRecord;
+        expect(db.getRootById(parentRoot, parentRecord));
+        expectEquals(parentRecord.totalFiles, 2);
+    }
+
+    void testScannerSurvivesCancel()
+    {
+        beginTest("A scanner can run again after a cancellation");
+
+        juce::TemporaryFile directory;
+        const auto folder = directory.getFile();
+        folder.createDirectory();
+
+        const auto rootFolder = folder.getChildFile("root");
+        writeEmptyFiles(rootFolder, "file", 30);
+
+        sampledicer::SampleDatabase db(folder.getChildFile("library.db"));
+        const auto root = db.addConnectedRoot(rootFolder);
+        expect(root > 0);
+
+        sampledicer::SampleScanner scanner(db);
+        scanner.startScan(root);
+        scanner.cancelScan();
+        expect(waitUntil([&] { return ! scanner.isScanning(); }, 5000));
+
+        scanner.startScan(root);
+        expect(waitUntil([&] { return ! scanner.isScanning() && scanner.getFilesFound() >= 30; }, 10000));
+    }
+
+    void testScannerSingletonUsesSharedDatabase()
+    {
+        beginTest("The scanner singleton uses the shared sample database");
+
+        expect(&sampledicer::SampleScanner::getInstance().getDatabase()
+               == &sampledicer::SampleDatabase::getInstance());
     }
 
     void testCancelKeepsPublishedIndex()

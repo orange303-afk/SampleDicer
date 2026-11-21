@@ -21,17 +21,13 @@ public:
     void process(juce::AudioBuffer<float>& output,
                  const juce::MidiBuffer& midi,
                  const ParameterSnapshot& parameters) noexcept;
-    void applyMidiEvents(const juce::MidiBuffer& midi,
-                         const ParameterSnapshot& parameters) noexcept;
     bool hasActiveOutput() const noexcept;
 
     void setSample(int slot, juce::AudioBuffer<float> audio, double sourceRate);
+    void setPreloadedSample(int slot, const SampleData* data) noexcept;
     void clearSample(int slot) noexcept;
-    bool hasSample(int slot) const noexcept;
     bool hasPublishedSample(int slot) const;
-    uint32_t sampleGeneration(int slot) const noexcept;
     float playheadPosition(int slot) const noexcept;
-    void copySample(int slot, juce::AudioBuffer<float>& destination, double& sourceRate) const;
     void stopAllVoices() noexcept;
     void requestStopAllVoices() noexcept { stopRequested.store(true, std::memory_order_release); }
 
@@ -153,6 +149,7 @@ private:
     bool auditionStopping = false;
     int auditionFadeRemaining = 0;
     int auditionFadeTotal = 0;
+    uint32_t auditionSeenGeneration = 0;
     ResamplingVoice auditionVoice;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(DicerEngine)

@@ -102,6 +102,7 @@ public:
         testClearDuringDecodeWins();
         testInvalidFileReportsError();
         testOtherSlotsStayAudibleWhileReplacing();
+        testAuditionIsCappedAtSixtySeconds();
     }
 
 private:
@@ -221,6 +222,31 @@ private:
         expect(! completion.success);
         expect(completion.error.isNotEmpty());
         expect(! exchange.hasPublished(1));
+    }
+
+
+    void testAuditionIsCappedAtSixtySeconds()
+    {
+        beginTest("Audition decodes at most sixty seconds");
+
+        juce::TemporaryFile directory;
+        const auto folder = directory.getFile();
+        folder.createDirectory();
+        const auto file = createTestWav(folder, "long.wav", 0.3f, 65 * 48000);
+
+        SampleExchange exchange;
+        SampleLoader loader(exchange);
+        const auto request = loader.requestAudition(file);
+
+        SampleLoader::Completion completion;
+        expect(waitForRequest(loader, request, completion));
+        expect(completion.success);
+
+        juce::AudioBuffer<float> published;
+        double sourceRate = 0.0;
+        expect(exchange.copyPublished(SampleExchange::auditionTarget, published, sourceRate));
+        expect(published.getNumSamples() <= 60 * 48000 + 1);
+        expect(published.getNumSamples() > 59 * 48000);
     }
 
     void testOtherSlotsStayAudibleWhileReplacing()

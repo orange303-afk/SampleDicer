@@ -7,13 +7,15 @@ on:
     paths:
       - "Source/**"
       - "Tests/**"
+      - "scripts/**"
       - "CMakeLists.txt"
-      - ".github/workflows/validate.yml"
+      - ".github/workflows/**"
   workflow_dispatch:
 
 jobs:
   macos:
     runs-on: macos-14
+    timeout-minutes: 90
     env:
       PLUGINVAL_VERSION: "1.0.3"
     steps:
@@ -58,6 +60,7 @@ jobs:
       - name: Install pluginval
         run: |
           curl -fsSL -o pluginval.zip "https://github.com/Tracktion/pluginval/releases/download/v${PLUGINVAL_VERSION}/pluginval_macOS.zip"
+          echo "6bb4d0acc964e775af155ec984c1566dc989dad2a708f64c773706d7baec43af  pluginval.zip" | shasum -a 256 -c -
           unzip -q pluginval.zip -d pluginval
 
       - name: Validate VST3
@@ -77,6 +80,7 @@ jobs:
 
   windows:
     runs-on: windows-2022
+    timeout-minutes: 90
     env:
       PLUGINVAL_VERSION: "1.0.3"
     steps:
@@ -101,6 +105,8 @@ jobs:
         shell: pwsh
         run: |
           Invoke-WebRequest -Uri "https://github.com/Tracktion/pluginval/releases/download/v$env:PLUGINVAL_VERSION/pluginval_Windows.zip" -OutFile pluginval.zip
+          $hash = (Get-FileHash pluginval.zip -Algorithm SHA256).Hash.ToLower()
+          if ($hash -ne "6bb4d0acc964e775af155ec984c1566dc989dad2a708f64c773706d7baec43af") { throw "pluginval checksum mismatch: $hash" }
           Expand-Archive -Path pluginval.zip -DestinationPath pluginval
 
       - name: Validate VST3

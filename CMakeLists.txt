@@ -105,6 +105,7 @@ if(SAMPLEDICER_BUILD_TESTS AND BUILD_TESTING)
     Tests/StateRestoreTests.cpp
     Tests/ExportTests.cpp
     Tests/DatabaseScanTests.cpp
+    Tests/AuditionTests.cpp
     Source/PluginProcessor.cpp Source/PluginProcessor.h
     Source/PluginEditor.cpp Source/PluginEditor.h
     Source/Engine/DicerEngine.cpp
@@ -128,7 +129,7 @@ if(SAMPLEDICER_BUILD_TESTS AND BUILD_TESTING)
   target_compile_definitions(SampleDicerTests PRIVATE
     JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0
     JUCE_STANDALONE_APPLICATION=1 JUCE_UNIT_TESTS=1 JUCE_MODAL_LOOPS_PERMITTED=1
-    JucePlugin_Name="Sample Dicer" JucePlugin_VersionString="1.6.0")
+    JucePlugin_Name="Sample Dicer" JucePlugin_VersionString="${PROJECT_VERSION}")
   target_link_libraries(SampleDicerTests PRIVATE
     juce::juce_audio_utils juce::juce_dsp juce::juce_gui_extra
     SQLite3::SQLite3
@@ -140,4 +141,5 @@ if(SAMPLEDICER_BUILD_TESTS AND BUILD_TESTING)
   add_test(NAME StateRestore COMMAND SampleDicerTests --suite StateRestore)
   add_test(NAME Export COMMAND SampleDicerTests --suite Export)
   add_test(NAME DatabaseScan COMMAND SampleDicerTests --suite DatabaseScan)
+  add_test(NAME Audition COMMAND SampleDicerTests --suite Audition)
 endif()

@@ -116,6 +116,7 @@ public:
     void scanStarted(int rootId, const juce::String& rootName) override;
     void scanProgress(int rootId, int filesFound, float progress, const juce::String& currentDir) override;
     void scanFinished(int rootId, int totalFiles, int totalFolders, bool cancelled) override;
+    void scanFailed(int rootId, const juce::String& error) override;
     void allScansFinished() override;
 
 private:

@@ -573,6 +573,9 @@ void SampleBrowserModalComponent::performSearch(const juce::String& query)
 
 void SampleBrowserModalComponent::navigateToFolder(const juce::String& folderPath)
 {
+    stopTimer();
+    searchRequest.fetch_add(1, std::memory_order_acq_rel);
+    isSearchingMode = false;
     currentBrowsedPath = folderPath;
     currentDisplayedFolderPath = folderPath;
     juce::File f(folderPath);
@@ -828,6 +831,13 @@ void SampleBrowserModalComponent::scanFinished(int /*rootId*/, int totalFiles, i
         refreshFolders(currentBrowsedPath);
         refreshFiles(currentBrowsedPath);
     }
+}
+
+void SampleBrowserModalComponent::scanFailed(int rootId, const juce::String& error)
+{
+    juce::ignoreUnused(rootId);
+    scannerStatusLabel.setText(error, juce::dontSendNotification);
+    juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon, "Sample Library", error);
 }
 
 void SampleBrowserModalComponent::allScansFinished()

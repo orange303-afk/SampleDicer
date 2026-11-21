@@ -24,6 +24,7 @@ public:
   const juce::String getProgramName(int) override{return{};} void changeProgramName(int,const juce::String&) override{}
   void getStateInformation(juce::MemoryBlock&) override; void setStateInformation(const void*,int) override;
   bool loadSample(int,const juce::File&); bool browse(int,int); juce::String sampleName(int) const;
+  juce::String takeLoadError();
   void clearSample(int slot);
   bool isSampleMissing(int slot) const noexcept;
   juce::String missingSamplePath(int slot) const;
@@ -38,7 +39,6 @@ public:
   void setAuditionGain(float gain) noexcept;
   float getAuditionGain() const noexcept;
   float playheadPosition(int) const;
-  bool renderCurrentSoundToFile(const juce::File&, bool useAiff, juce::String& errorMessage);
   juce::uint64 startQuickExport(const juce::File& destination, bool useAiff,
                                 std::function<void(const OfflineExporter::FileResult&)> completion);
   void cancelQuickExport(juce::uint64 jobId);
@@ -77,6 +77,7 @@ private:
   std::atomic<float>* rtMasterSustain{}; std::atomic<float>* rtMasterRelease{};
   std::atomic<float>* rtRandomVolume{}; std::atomic<float>* rtRandomPitch{}; std::atomic<float>* rtRandomStart{}; std::atomic<float>* rtRandomShift{}; std::atomic<float>* rtRandomFade{};
   juce::Random uiRandom; double hostRate=44100;
+  juce::String lastLoadError;
   std::atomic<uint32_t> pendingRandomizeActions { 0 };
   bool transportStateKnown=false, lastTransportPlaying=false;
   Generation previousGeneration; bool hasPreviousGeneration=false;

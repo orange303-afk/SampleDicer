@@ -24,7 +24,7 @@ int SampleExchange::allocate(SampleData&& data, juce::int64 totalBudgetBytes)
     {
         if (entries[static_cast<size_t>(i)] == nullptr)
         {
-            entries[static_cast<size_t>(i)] = std::make_unique<SampleData>(std::move(data));
+            entries[static_cast<size_t>(i)] = std::make_shared<SampleData>(std::move(data));
             references[static_cast<size_t>(i)].store(0, std::memory_order_relaxed);
             return i;
         }
@@ -89,20 +89,28 @@ bool SampleExchange::publishClear(int target)
     return true;
 }
 
-bool SampleExchange::copyPublished(int target, juce::AudioBuffer<float>& destination, double& sourceRate) const
+std::shared_ptr<const SampleData> SampleExchange::pinPublished(int target) const
 {
-    destination.setSize(0, 0);
     if (! juce::isPositiveAndBelow(target, targetCount))
-        return false;
+        return {};
 
     const juce::ScopedLock guard(controlLock);
     const auto index = published[static_cast<size_t>(target)];
-    if (! juce::isPositiveAndBelow(index, capacity) || entries[static_cast<size_t>(index)] == nullptr)
+    if (! juce::isPositiveAndBelow(index, capacity))
+        return {};
+
+    return entries[static_cast<size_t>(index)];
+}
+
+bool SampleExchange::copyPublished(int target, juce::AudioBuffer<float>& destination, double& sourceRate) const
+{
+    destination.setSize(0, 0);
+    const auto data = pinPublished(target);
+    if (data == nullptr)
         return false;
 
-    const auto& data = *entries[static_cast<size_t>(index)];
-    destination.makeCopyOf(data.audio);
-    sourceRate = data.sourceRate;
+    destination.makeCopyOf(data->audio);
+    sourceRate = data->sourceRate;
     return true;
 }
 

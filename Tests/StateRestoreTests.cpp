@@ -8,7 +8,7 @@
 
 namespace
 {
-juce::File createTestWav(const juce::File& directory, const juce::String& name, float value)
+juce::File createTestWav(const juce::File& directory, const juce::String& name, float value, int numSamples = 4800)
 {
     auto file = directory.getChildFile(name);
     file.deleteFile();
@@ -27,9 +27,9 @@ juce::File createTestWav(const juce::File& directory, const juce::String& name, 
     if (writer == nullptr)
         return {};
 
-    juce::AudioBuffer<float> buffer(1, 4800);
-    juce::FloatVectorOperations::fill(buffer.getWritePointer(0), value, 4800);
-    writer->writeFromAudioSampleBuffer(buffer, 0, 4800);
+    juce::AudioBuffer<float> buffer(1, numSamples);
+    juce::FloatVectorOperations::fill(buffer.getWritePointer(0), value, numSamples);
+    writer->writeFromAudioSampleBuffer(buffer, 0, numSamples);
     writer.reset();
     return file;
 }
@@ -91,6 +91,11 @@ public:
         testRestoreSupersedesPendingLoad();
         testSecondRestoreWins();
         testRestoreDoesNotWriteGlobalFolder();
+        testStateWithoutSchemaVersionLoads();
+        testWrongRootTypeIsIgnored();
+        testClearSupersedesPendingLoad();
+        testMissingRestoreSupersedesPendingLoad();
+        testCorruptRestoredFileBecomesMissing();
     }
 
 private:
@@ -253,6 +258,115 @@ private:
 
         expect(pumpUntil([&] { return processor.sampleFile(0) == secondFile; }));
         expect(processor.sampleFile(0) == secondFile);
+    }
+
+
+    void testStateWithoutSchemaVersionLoads()
+    {
+        beginTest("A legacy state without schemaVersion still loads");
+
+        juce::TemporaryFile directory;
+        const auto folder = directory.getFile();
+        folder.createDirectory();
+        const auto file = createTestWav(folder, "legacy.wav", 0.5f);
+
+        SampleDicerAudioProcessor processor;
+        auto tree = processor.state.copyState();
+        tree.removeProperty("schemaVersion", nullptr);
+        tree.setProperty("file1", file.getFullPathName(), nullptr);
+
+        juce::MemoryBlock legacyState;
+        juce::AudioProcessor::copyXmlToBinary(*tree.createXml(), legacyState);
+        processor.setStateInformation(legacyState.getData(), static_cast<int>(legacyState.getSize()));
+
+        expect(pumpUntil([&] { return processor.sampleFile(0) == file; }));
+    }
+
+    void testWrongRootTypeIsIgnored()
+    {
+        beginTest("A valid XML tree with a foreign root type is ignored");
+
+        juce::TemporaryFile directory;
+        const auto folder = directory.getFile();
+        folder.createDirectory();
+        const auto file = createTestWav(folder, "kept.wav", 0.5f);
+
+        SampleDicerAudioProcessor processor;
+        auto loaded = makeState(processor, std::array<juce::String, 4> { file.getFullPathName(), {}, {}, {} });
+        processor.setStateInformation(loaded.getData(), static_cast<int>(loaded.getSize()));
+        expect(pumpUntil([&] { return processor.sampleFile(0) == file; }));
+
+        juce::ValueTree foreign("OTHER");
+        foreign.copyPropertiesFrom(processor.state.copyState(), nullptr);
+        juce::MemoryBlock foreignState;
+        juce::AudioProcessor::copyXmlToBinary(*foreign.createXml(), foreignState);
+        processor.setStateInformation(foreignState.getData(), static_cast<int>(foreignState.getSize()));
+        pumpFor(100);
+
+        expect(processor.sampleFile(0) == file);
+    }
+
+    void testClearSupersedesPendingLoad()
+    {
+        beginTest("Clearing a slot cancels a decode that is still running");
+
+        juce::TemporaryFile directory;
+        const auto folder = directory.getFile();
+        folder.createDirectory();
+        const auto file = createTestWav(folder, "pending.wav", 0.5f, 240000);
+
+        SampleDicerAudioProcessor processor;
+        auto state = makeState(processor, std::array<juce::String, 4> { file.getFullPathName(), {}, {}, {} });
+        processor.setStateInformation(state.getData(), static_cast<int>(state.getSize()));
+        processor.clearSample(0);
+
+        pumpFor(500);
+
+        expect(processor.sampleFile(0) == juce::File {});
+        expect(rendersSilence(processor));
+    }
+
+    void testMissingRestoreSupersedesPendingLoad()
+    {
+        beginTest("Restoring a missing slot cancels a decode that is still running");
+
+        juce::TemporaryFile directory;
+        const auto folder = directory.getFile();
+        folder.createDirectory();
+        const auto file = createTestWav(folder, "pending2.wav", 0.5f, 240000);
+
+        SampleDicerAudioProcessor processor;
+        auto loading = makeState(processor, std::array<juce::String, 4> { file.getFullPathName(), {}, {}, {} });
+        processor.setStateInformation(loading.getData(), static_cast<int>(loading.getSize()));
+
+        const auto missingPath = folder.getChildFile("absent.wav").getFullPathName();
+        auto missing = makeState(processor, std::array<juce::String, 4> { missingPath, {}, {}, {} });
+        processor.setStateInformation(missing.getData(), static_cast<int>(missing.getSize()));
+
+        pumpFor(500);
+
+        expect(processor.isSampleMissing(0));
+        expect(rendersSilence(processor));
+    }
+
+
+    void testCorruptRestoredFileBecomesMissing()
+    {
+        beginTest("An unreadable restored file becomes Missing and reports the error");
+
+        juce::TemporaryFile directory;
+        const auto folder = directory.getFile();
+        folder.createDirectory();
+        const auto file = folder.getChildFile("broken.wav");
+        file.replaceWithText("this is not audio");
+
+        SampleDicerAudioProcessor processor;
+        auto state = makeState(processor, std::array<juce::String, 4> { file.getFullPathName(), {}, {}, {} });
+        processor.setStateInformation(state.getData(), static_cast<int>(state.getSize()));
+
+        expect(pumpUntil([&] { return processor.isSampleMissing(0); }));
+        expect(processor.takeLoadError().isNotEmpty());
+        expect(rendersSilence(processor));
     }
 
     void testRestoreDoesNotWriteGlobalFolder()

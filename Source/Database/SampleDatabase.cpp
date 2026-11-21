@@ -261,6 +261,15 @@ static juce::String cleanFolderPath(juce::String path)
     return path;
 }
 
+static juce::String escapeLikeLiteral(const juce::String& value)
+{
+    auto escaped = value;
+    escaped = escaped.replace("\\", "\\\\");
+    escaped = escaped.replace("%", "\\%");
+    escaped = escaped.replace("_", "\\_");
+    return escaped;
+}
+
 bool SampleDatabase::hasFolder(const juce::File& folder)
 {
     const juce::ScopedLock sl(lock);
@@ -384,10 +393,10 @@ std::vector<FileRecord> SampleDatabase::getAllFilesInFolderRecursiveRecords(cons
         return results;
 
     const auto cleanP = cleanFolderPath(folderPath);
-    const auto subPattern = cleanP + "/%";
+    const auto subPattern = escapeLikeLiteral(cleanP) + "/%";
 
     sqlite3_stmt* stmt = nullptr;
-    const char* sql = "SELECT id, root_id, folder_path, file_path, name, ext, size, mod_time FROM files WHERE folder_path = ? OR folder_path LIKE ? ORDER BY name COLLATE NOCASE;";
+    const char* sql = "SELECT id, root_id, folder_path, file_path, name, ext, size, mod_time FROM files WHERE folder_path = ? OR folder_path LIKE ? ESCAPE '\\' ORDER BY name COLLATE NOCASE;";
     if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) == SQLITE_OK)
     {
         sqlite3_bind_text(stmt, 1, cleanP.toUTF8(), -1, SQLITE_TRANSIENT);
@@ -418,10 +427,10 @@ juce::Array<juce::File> SampleDatabase::getAllFilesInFolderRecursive(const juce:
         return results;
 
     const auto cleanP = cleanFolderPath(folder.getFullPathName());
-    const auto subPattern = cleanP + "/%";
+    const auto subPattern = escapeLikeLiteral(cleanP) + "/%";
 
     sqlite3_stmt* stmt = nullptr;
-    const char* sql = "SELECT file_path FROM files WHERE folder_path = ? OR folder_path LIKE ? ORDER BY name COLLATE NOCASE;";
+    const char* sql = "SELECT file_path FROM files WHERE folder_path = ? OR folder_path LIKE ? ESCAPE '\\' ORDER BY name COLLATE NOCASE;";
     if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) == SQLITE_OK)
     {
         sqlite3_bind_text(stmt, 1, cleanP.toUTF8(), -1, SQLITE_TRANSIENT);
@@ -487,11 +496,7 @@ std::vector<FileRecord> SampleDatabase::searchFiles(const juce::String& query, i
     if (db == nullptr || query.trim().isEmpty())
         return results;
 
-    auto escaped = query.trim();
-    escaped = escaped.replace("\\", "\\\\");
-    escaped = escaped.replace("%", "\\%");
-    escaped = escaped.replace("_", "\\_");
-    const auto searchPattern = "%" + escaped + "%";
+    const auto searchPattern = "%" + escapeLikeLiteral(query.trim()) + "%";
     sqlite3_stmt* stmt = nullptr;
     const char* sql = "SELECT id, root_id, folder_path, file_path, name, ext, size, mod_time FROM files WHERE name LIKE ? ESCAPE '\\' ORDER BY name COLLATE NOCASE LIMIT ?;";
     if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) == SQLITE_OK)
@@ -691,7 +696,10 @@ bool SampleDatabase::publishScan(int rootId,
 
     sqlite3_stmt* folderStmt = nullptr;
     if (sqlite3_prepare_v2(db,
-            "INSERT OR REPLACE INTO folders (root_id, path, parent_path, name, file_count, subfolder_count) VALUES (?, ?, ?, ?, ?, ?);",
+            "INSERT INTO folders (root_id, path, parent_path, name, file_count, subfolder_count) VALUES (?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(path) DO UPDATE SET parent_path=excluded.parent_path, name=excluded.name, "
+            "file_count=excluded.file_count, subfolder_count=excluded.subfolder_count "
+            "WHERE folders.root_id = excluded.root_id;",
             -1, &folderStmt, nullptr) != SQLITE_OK)
         return rollback();
 
@@ -716,7 +724,10 @@ bool SampleDatabase::publishScan(int rootId,
 
     sqlite3_stmt* fileStmt = nullptr;
     if (sqlite3_prepare_v2(db,
-            "INSERT OR REPLACE INTO files (root_id, folder_path, file_path, name, ext, size, mod_time) VALUES (?, ?, ?, ?, ?, ?, ?);",
+            "INSERT INTO files (root_id, folder_path, file_path, name, ext, size, mod_time) VALUES (?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(file_path) DO UPDATE SET folder_path=excluded.folder_path, name=excluded.name, "
+            "ext=excluded.ext, size=excluded.size, mod_time=excluded.mod_time "
+            "WHERE files.root_id = excluded.root_id;",
             -1, &fileStmt, nullptr) != SQLITE_OK)
         return rollback();
 

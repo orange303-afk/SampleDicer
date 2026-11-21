@@ -9,6 +9,7 @@ on:
 jobs:
   signed-macos:
     runs-on: macos-14
+    timeout-minutes: 120
     env:
       APPLE_ID: ${{ secrets.APPLE_ID }}
       APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}

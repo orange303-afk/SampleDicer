@@ -9,7 +9,7 @@
 struct RenderSnapshot
 {
     ParameterSnapshot parameters;
-    std::array<std::unique_ptr<SampleData>, 4> samples;
+    std::array<std::shared_ptr<const SampleData>, 4> samples;
     double sampleRate = 44100.0;
     uint32_t seed = 1;
 

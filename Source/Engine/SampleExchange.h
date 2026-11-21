@@ -44,6 +44,7 @@ public:
     bool publishClear(int target);
 
     bool copyPublished(int target, juce::AudioBuffer<float>& destination, double& sourceRate) const;
+    std::shared_ptr<const SampleData> pinPublished(int target) const;
     bool hasPublished(int target) const;
     int allocatedCount() const;
     juce::int64 allocatedAudioBytes() const;
@@ -65,7 +66,7 @@ private:
     bool enqueue(const Command& command) noexcept;
 
     mutable juce::CriticalSection controlLock;
-    std::array<std::unique_ptr<SampleData>, capacity> entries;
+    std::array<std::shared_ptr<SampleData>, capacity> entries;
     std::array<int, targetCount> published {};
     std::array<std::atomic<int>, capacity> references {};
     std::array<Command, queueCapacity> queue {};

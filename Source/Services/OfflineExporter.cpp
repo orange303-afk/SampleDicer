@@ -3,7 +3,28 @@
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_events/juce_events.h>
 
+#include <cstdio>
+
+#if JUCE_WINDOWS
+ #include <windows.h>
+#endif
+
 #include "Engine/DicerEngine.h"
+
+namespace
+{
+bool replaceFileAtomically(const juce::File& source, const juce::File& destination)
+{
+#if JUCE_WINDOWS
+    return MoveFileExW(source.getFullPathName().toWideCharPointer(),
+                       destination.getFullPathName().toWideCharPointer(),
+                       MOVEFILE_REPLACE_EXISTING) != 0;
+#else
+    return std::rename(source.getFullPathName().toRawUTF8(),
+                       destination.getFullPathName().toRawUTF8()) == 0;
+#endif
+}
+} // namespace
 
 class OfflineExporter::ExportJob final : public juce::ThreadPoolJob
 {
@@ -53,31 +74,31 @@ public:
             return finish(result);
         }
 
+        auto writeFailed = false;
         const auto rendered = render(request.snapshot, [&](const juce::AudioBuffer<float>& block)
         {
             if (owner.cancelRequested.load(std::memory_order_acquire) || shouldExit())
                 return false;
 
-            return writer->writeFromAudioSampleBuffer(block, 0, block.getNumSamples());
+            if (! writer->writeFromAudioSampleBuffer(block, 0, block.getNumSamples()))
+            {
+                writeFailed = true;
+                return false;
+            }
+
+            return true;
         });
         writer.reset();
 
         if (! rendered.success)
         {
             temp.deleteFile();
-            result.cancelled = rendered.cancelled;
-            result.error = rendered.error;
+            result.cancelled = rendered.cancelled && ! writeFailed;
+            result.error = writeFailed ? "Writing the audio file failed." : rendered.error;
             return finish(result);
         }
 
-        if (request.destination.existsAsFile() && ! request.destination.deleteFile())
-        {
-            temp.deleteFile();
-            result.error = "The existing export file cannot be replaced.";
-            return finish(result);
-        }
-
-        if (! temp.moveFileTo(request.destination))
+        if (! replaceFileAtomically(temp, request.destination))
         {
             temp.deleteFile();
             result.error = "The export file cannot be created in the selected folder.";
@@ -184,7 +205,7 @@ OfflineExporter::Result OfflineExporter::render(const RenderSnapshot& snapshot, 
     for (int slot = 0; slot < 4; ++slot)
         if (const auto& sample = snapshot.samples[static_cast<size_t>(slot)])
             if (sample->audio.getNumSamples() > 1)
-                engine->setSample(slot, sample->audio, sample->sourceRate);
+                engine->setPreloadedSample(slot, sample.get());
 
     const auto maximumSamples = static_cast<juce::int64>(snapshot.sampleRate * maximumSeconds);
     auto noteOffSent = false;

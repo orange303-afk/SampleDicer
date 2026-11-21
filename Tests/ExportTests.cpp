@@ -31,17 +31,19 @@ ParameterSnapshot makeParameters()
 RenderSnapshot makeSnapshot(float value = 0.5f,
                             int numSamples = 24000,
                             ParameterSnapshot parameters = makeParameters(),
-                            uint32_t seed = 12345)
+                            uint32_t seed = 12345,
+                            double rate = testSampleRate)
 {
     RenderSnapshot snapshot;
     snapshot.parameters = parameters;
-    snapshot.sampleRate = testSampleRate;
+    snapshot.sampleRate = rate;
     snapshot.seed = seed;
 
-    snapshot.samples[0] = std::make_unique<SampleData>();
-    snapshot.samples[0]->audio.setSize(1, numSamples);
-    juce::FloatVectorOperations::fill(snapshot.samples[0]->audio.getWritePointer(0), value, numSamples);
-    snapshot.samples[0]->sourceRate = testSampleRate;
+    auto data = std::make_shared<SampleData>();
+    data->audio.setSize(1, numSamples);
+    juce::FloatVectorOperations::fill(data->audio.getWritePointer(0), value, numSamples);
+    data->sourceRate = rate;
+    snapshot.samples[0] = std::move(data);
     return snapshot;
 }
 
@@ -409,9 +411,7 @@ private:
         auto parameters = makeParameters();
         parameters.global.masterReleaseMs = 1000000.0f;
 
-        auto snapshot = makeSnapshot(0.5f, 1000, parameters);
-        snapshot.sampleRate = 1000.0;
-        snapshot.samples[0]->sourceRate = 1000.0;
+        auto snapshot = makeSnapshot(0.5f, 1000, parameters, 12345, 1000.0);
 
         std::vector<float> samples;
         const auto result = renderSnapshot(snapshot, samples);

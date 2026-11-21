@@ -11,19 +11,21 @@ SampleScanner& SampleScanner::getInstance()
 
 SampleScanner::SampleScanner()
     : juce::Thread("LoopDicerSampleScanner"),
-      database(database)
+      database(SampleDatabase::getInstance())
 {
+    startThread(juce::Thread::Priority::normal);
 }
 
 SampleScanner::SampleScanner(SampleDatabase& databaseToUse)
     : juce::Thread("LoopDicerSampleScanner"),
       database(databaseToUse)
 {
+    startThread(juce::Thread::Priority::normal);
 }
 
 SampleScanner::~SampleScanner()
 {
-    cancelScan();
+    stopThread(5000);
 }
 
 void SampleScanner::addListener(Listener* l)
@@ -57,24 +59,21 @@ void SampleScanner::startScan(int rootId)
         }
     }
 
-    if (!isThreadRunning())
-    {
-        scanning.store(true);
-        startThread(juce::Thread::Priority::normal);
-    }
+    scanning.store(true);
+    cancelRequested.store(false, std::memory_order_release);
+    wakeEvent.signal();
 }
 
 void SampleScanner::cancelScan()
 {
-    signalThreadShouldExit();
+    cancelRequested.store(true, std::memory_order_release);
     {
         const juce::ScopedLock sl(queueLock);
         while (!rootQueue.empty())
             rootQueue.pop();
         queuedRoots.clear();
     }
-    stopThread(3000);
-    scanning.store(false);
+    wakeEvent.signal();
 }
 
 juce::String SampleScanner::getCurrentFolder() const
@@ -96,6 +95,14 @@ void SampleScanner::notifyScanProgress(int rootId, int files, float prog, const 
     juce::MessageManager::callAsync([this, rootId, files, prog, dir]()
     {
         listeners.call([rootId, files, prog, dir](Listener& l) { l.scanProgress(rootId, files, prog, dir); });
+    });
+}
+
+void SampleScanner::notifyScanFailed(int rootId, const juce::String& error)
+{
+    juce::MessageManager::callAsync([this, rootId, error]()
+    {
+        listeners.call([rootId, error](Listener& l) { l.scanFailed(rootId, error); });
     });
 }
 
@@ -123,11 +130,19 @@ void SampleScanner::run()
         {
             const juce::ScopedLock sl(queueLock);
             if (rootQueue.empty())
-                break;
+            {
+                if (scanning.exchange(false))
+                    notifyAllScansFinished();
+
+                wakeEvent.wait(250);
+                continue;
+            }
             rootId = rootQueue.front();
             rootQueue.pop();
             queuedRoots.erase(rootId);
         }
+
+        cancelRequested.store(false, std::memory_order_release);
 
         RootFolderRecord root;
         if (! database.getRootById(rootId, root))
@@ -149,7 +164,7 @@ void SampleScanner::run()
         int64_t lastNotifyTime = juce::Time::currentTimeMillis();
         bool wasCancelled = false;
 
-        while (!dirsToScan.empty() && !threadShouldExit())
+        while (!dirsToScan.empty() && !threadShouldExit() && !cancelRequested.load(std::memory_order_acquire))
         {
             juce::File curDir = dirsToScan.back();
             dirsToScan.pop_back();
@@ -180,7 +195,7 @@ void SampleScanner::run()
 
             for (const auto& f : audioFiles)
             {
-                if (threadShouldExit())
+                if (threadShouldExit() || cancelRequested.load(std::memory_order_acquire))
                 {
                     wasCancelled = true;
                     break;
@@ -215,16 +230,19 @@ void SampleScanner::run()
             }
         }
 
-        if (threadShouldExit() || wasCancelled)
+        if (threadShouldExit())
+            break;
+
+        if (wasCancelled || cancelRequested.load(std::memory_order_acquire))
         {
             notifyScanFinished(rootId, totalFilesCount, totalFoldersCount, true);
-            break;
+            continue;
         }
 
         if (! database.publishScan(rootId, stagedFolders, stagedFiles, totalFilesCount, totalFoldersCount,
                                    juce::Time::currentTimeMillis()))
         {
-            notifyScanFinished(rootId, totalFilesCount, totalFoldersCount, true);
+            notifyScanFailed(rootId, "The sample index could not be updated. The previous index is still active.");
             continue;
         }
 
@@ -233,6 +251,7 @@ void SampleScanner::run()
 
     scanning.store(false);
     notifyAllScansFinished();
+    wakeEvent.signal();
 }
 
 } // namespace sampledicer

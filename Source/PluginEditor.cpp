@@ -1397,7 +1397,7 @@ SampleDicerAudioProcessorEditor::SampleDicerAudioProcessorEditor(SampleDicerAudi
     if (processor.wrapperType == juce::AudioProcessor::wrapperType_Standalone)
     {
         quickExportButton.onClick = [this] { quickExport(); };
-        quickExportButton.setTooltip("Render the current four-slot sound to the configured export folder");
+        quickExportButton.setTooltip("Render one C4 trigger of the current four-slot sound (Burst is ignored) to the configured export folder");
         content.addAndMakeVisible(quickExportButton);
     }
     masterLabel.setText("MASTER", juce::dontSendNotification);
@@ -1650,7 +1650,7 @@ void SampleDicerAudioProcessorEditor::exportToConfiguredDirectory()
             editor.exportRunning = false;
             editor.activeExportJob = 0;
             editor.quickExportButton.setButtonText("QUICK EXPORT");
-            editor.quickExportButton.setTooltip("Render the current four-slot sound to the configured export folder");
+            editor.quickExportButton.setTooltip("Render one C4 trigger of the current four-slot sound (Burst is ignored) to the configured export folder");
             if (! result.success)
             {
                 if (! result.cancelled && result.error.isNotEmpty())
@@ -1975,8 +1975,10 @@ void SampleDicerAudioProcessorEditor::timerCallback()
     if (exportStatusFrames > 0 && --exportStatusFrames == 0)
     {
         quickExportButton.setButtonText("QUICK EXPORT");
-        quickExportButton.setTooltip("Render the current four-slot sound to the configured export folder");
+        quickExportButton.setTooltip("Render one C4 trigger of the current four-slot sound (Burst is ignored) to the configured export folder");
     }
+    if (const auto loadError = processor.takeLoadError(); loadError.isNotEmpty())
+        juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon, "Sample Load", loadError);
     if (exportStatusFrames == 0 && processor.isExporting() != exportRunning)
     {
         exportRunning = processor.isExporting();
