@@ -1,0 +1,23 @@
+# Normalize text files on commit, check out with the platform's native endings.
+* text=auto
+
+# POSIX scripts must stay LF so macOS packaging works from any checkout.
+*.sh text eol=lf
+scripts/pkg_scripts/* text eol=lf
+
+# Windows scripts.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Binary assets.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.icns binary
+*.pdf binary
+*.wav binary
+*.aif binary
+*.aiff binary
+*.zip binary
+*.pkg binary
