@@ -7,6 +7,8 @@ on:
   workflow_dispatch:
 
 jobs:
+  # Signs and notarizes when the signing secrets are configured; otherwise publishes
+  # ad-hoc signed, unnotarized bundles, which is how releases are distributed today.
   signed-macos:
     runs-on: macos-15
     timeout-minutes: 120
@@ -27,11 +29,8 @@ jobs:
           submodules: recursive
 
       - name: Import Developer ID certificates
+        if: env.CERTIFICATE_P12_BASE64 != ''
         run: |
-          if [ -z "$CERTIFICATE_P12_BASE64" ]; then
-            echo "Signing certificates are not configured; publishing is not possible." >&2
-            exit 1
-          fi
           KEYCHAIN="$RUNNER_TEMP/build.keychain-db"
           security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
           security set-keychain-settings -lut 21600 "$KEYCHAIN"
@@ -62,6 +61,7 @@ jobs:
           auval -v aumu Sdcr SmDc
 
       - name: Sign bundles
+        if: env.CERTIFICATE_P12_BASE64 != ''
         run: |
           for bundle in \
             "build/SampleDicer_artefacts/Release/VST3/Sample Dicer.vst3" \
@@ -71,17 +71,22 @@ jobs:
             codesign --verify --deep --strict --verbose=2 "$bundle"
           done
 
-      - name: Build signed installer
+      - name: Build installer
         run: |
           scripts/build_pkg.sh
           version="$(grep -E 'project\(SampleDicer VERSION' CMakeLists.txt | sed -E 's/.*VERSION ([0-9.]+).*/\1/')"
           pkg="release/$version/Sample-Dicer-$version-macOS-Universal.pkg"
-          productsign --sign "$DEVELOPER_ID_INSTALLER" "$pkg" "$pkg.signed"
-          mv "$pkg.signed" "$pkg"
-          pkgutil --check-signature "$pkg"
           echo "PKG=$pkg" >> "$GITHUB_ENV"
 
+      - name: Sign installer
+        if: env.CERTIFICATE_P12_BASE64 != ''
+        run: |
+          productsign --sign "$DEVELOPER_ID_INSTALLER" "$PKG" "$PKG.signed"
+          mv "$PKG.signed" "$PKG"
+          pkgutil --check-signature "$PKG"
+
       - name: Notarize and staple
+        if: env.CERTIFICATE_P12_BASE64 != ''
         run: |
           xcrun notarytool submit "$PKG" \
             --apple-id "$APPLE_ID" \
@@ -92,6 +97,7 @@ jobs:
           xcrun stapler validate "$PKG"
 
       - name: Verify Gatekeeper assessment
+        if: env.CERTIFICATE_P12_BASE64 != ''
         run: spctl --assess --type install --verbose=2 "$PKG"
 
       - name: Upload release package
