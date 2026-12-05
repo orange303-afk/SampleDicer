@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased — stabilization
+## 1.6.1 — 2026-12-05
 
 - MIDI notes and Burst repeats now render at their exact sample positions instead of block boundaries
 - Sample decoding, buffer replacement and audition run outside the audio thread; replacing a sample no longer drops audio from the other layers

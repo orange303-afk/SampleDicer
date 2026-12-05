@@ -14,7 +14,8 @@ fi
 
 VERSION=$(grep -E "project\(SampleDicer VERSION" "$PROJECT_ROOT/CMakeLists.txt" | sed -E 's/.*VERSION ([0-9.]+).*/\1/')
 if [ -z "$VERSION" ]; then
-    VERSION="1.6.0"
+    echo "Error: could not read the project version from CMakeLists.txt" >&2
+    exit 1
 fi
 
 OUTPUT_DIR="$PROJECT_ROOT/release/$VERSION"
