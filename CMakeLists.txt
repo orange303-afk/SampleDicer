@@ -135,6 +135,13 @@ if(SAMPLEDICER_BUILD_TESTS AND BUILD_TESTING)
     SQLite3::SQLite3
     juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
 
+  # Tests keep DicerEngine and the processor on the stack, like real hosts do with
+  # heap-allocated instances; their inline glitch buffers need more than the 1 MB
+  # Windows default, matching the 8 MB stack macOS gives a thread by default.
+  if(MSVC)
+    target_link_options(SampleDicerTests PRIVATE /STACK:8388608)
+  endif()
+
   add_test(NAME EngineTiming COMMAND SampleDicerTests --suite EngineTiming)
   add_test(NAME Resampling COMMAND SampleDicerTests --suite Resampling)
   add_test(NAME SampleExchange COMMAND SampleDicerTests --suite SampleExchange)
