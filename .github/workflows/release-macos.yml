@@ -97,4 +97,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: Sample-Dicer-macOS-Universal
-          path: release/**/*.pkg
+          path: |
+            release/**/*.pkg
+            release/**/*.zip
