@@ -50,6 +50,11 @@ target_sources(SampleDicer PRIVATE
   Source/Engine/RenderTypes.h
   Source/Database/SampleDatabase.cpp Source/Database/SampleDatabase.h
   Source/Database/SampleScanner.cpp Source/Database/SampleScanner.h
+  Source/UI/Theme.cpp Source/UI/Theme.h
+  Source/UI/Controls.cpp Source/UI/Controls.h
+  Source/UI/SlotView.cpp Source/UI/SlotView.h
+  Source/UI/UiSettings.cpp Source/UI/UiSettings.h
+  Source/UI/Dialogs.h
   Source/UI/SampleBrowserModalComponent.cpp Source/UI/SampleBrowserModalComponent.h)
 target_compile_definitions(SampleDicer PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0)
 target_include_directories(SampleDicer PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Source")
@@ -124,6 +129,11 @@ if(SAMPLEDICER_BUILD_TESTS AND BUILD_TESTING)
     Source/Services/OfflineExporter.h
     Source/Database/SampleDatabase.cpp Source/Database/SampleDatabase.h
     Source/Database/SampleScanner.cpp Source/Database/SampleScanner.h
+    Source/UI/Theme.cpp Source/UI/Theme.h
+    Source/UI/Controls.cpp Source/UI/Controls.h
+    Source/UI/SlotView.cpp Source/UI/SlotView.h
+    Source/UI/UiSettings.cpp Source/UI/UiSettings.h
+    Source/UI/Dialogs.h
     Source/UI/SampleBrowserModalComponent.cpp Source/UI/SampleBrowserModalComponent.h)
   target_include_directories(SampleDicerTests PRIVATE Source)
   target_compile_definitions(SampleDicerTests PRIVATE
