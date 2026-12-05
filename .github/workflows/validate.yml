@@ -60,6 +60,7 @@ jobs:
           mkdir -p "$HOME/Library/Audio/Plug-Ins/Components"
           rm -rf "$HOME/Library/Audio/Plug-Ins/Components/Sample Dicer.component"
           cp -R "build/SampleDicer_artefacts/Release/AU/Sample Dicer.component" "$HOME/Library/Audio/Plug-Ins/Components/"
+          killall -9 AudioComponentRegistrar 2>/dev/null || true
           auval -v aumu Sdcr SmDc
 
       - name: Install pluginval
