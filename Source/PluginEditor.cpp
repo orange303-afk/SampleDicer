@@ -114,8 +114,26 @@ SampleDicerAudioProcessorEditor::SampleDicerAudioProcessorEditor(SampleDicerAudi
     content.addAndMakeVisible(randomTitle);
     content.addAndMakeVisible(dice);
     content.addAndMakeVisible(back);
+    content.addAndMakeVisible(forward);
     content.addAndMakeVisible(samples);
     content.addAndMakeVisible(params);
+    back.setTooltip("Step back through randomization history");
+    forward.setTooltip("Step forward through randomization history");
+    back.setEnabled(processor.canGoBack());
+    forward.setEnabled(processor.canGoForward());
+
+    triggerButton.setTooltip("Audition trigger (note C4 / Spacebar)");
+    triggerButton.onNoteOn = [this] { processor.triggerUiNote(true); };
+    triggerButton.onNoteOff = [this] { processor.triggerUiNote(false); };
+    content.addAndMakeVisible(triggerButton);
+
+    outputMeter.setTooltip("Master stereo peak meter with clip indicator");
+    content.addAndMakeVisible(outputMeter);
+
+    dragExportButton.setTooltip("Drag and drop rendered WAV directly into your DAW");
+    dragExportButton.onRequestDragFile = [this] { return processor.renderDragWavFile(); };
+    content.addAndMakeVisible(dragExportButton);
+
     options.onClick = [this] { showOptions(); };
     content.addAndMakeVisible(options);
     about.onClick = [this]
@@ -124,12 +142,9 @@ SampleDicerAudioProcessorEditor::SampleDicerAudioProcessorEditor(SampleDicerAudi
                                                about.getScreenBounds(), nullptr);
     };
     content.addAndMakeVisible(about);
-    if (processor.wrapperType == juce::AudioProcessor::wrapperType_Standalone)
-    {
-        quickExportButton.onClick = [this] { quickExport(); };
-        quickExportButton.setTooltip("Render one C4 trigger of the current four-slot sound (Burst is ignored) to the configured export folder");
-        content.addAndMakeVisible(quickExportButton);
-    }
+    quickExportButton.onClick = [this] { quickExport(); };
+    quickExportButton.setTooltip("Render one C4 trigger of the current four-slot sound (Burst is ignored) to the configured export folder");
+    content.addAndMakeVisible(quickExportButton);
     masterLabel.setText("MASTER", juce::dontSendNotification);
     masterLabel.setFont(juce::FontOptions(8.5f, juce::Font::bold));
     masterLabel.setJustificationType(juce::Justification::centredRight);
@@ -220,6 +235,7 @@ SampleDicerAudioProcessorEditor::SampleDicerAudioProcessorEditor(SampleDicerAudi
     params.setTooltip("Randomize parameters; MIDI-map the Randomize Parameters Trigger host parameter");
     dice.onClick = [this] { dice.roll(); processor.requestRandomizeAction(SampleDicerAudioProcessor::RandomizeAction::dice); };
     back.onClick = [this] { processor.back(); };
+    forward.onClick = [this] { processor.forward(); };
     samples.onClick = [this] { processor.requestRandomizeAction(SampleDicerAudioProcessor::RandomizeAction::samples); };
     params.onClick = [this] { processor.requestRandomizeAction(SampleDicerAudioProcessor::RandomizeAction::params); };
     sampleBrowserModal.onSampleLoaded = [this](const juce::File& file)
@@ -269,6 +285,7 @@ SampleDicerAudioProcessorEditor::SampleDicerAudioProcessorEditor(SampleDicerAudi
         return list;
     };
     addChildComponent(sampleBrowserModal);
+    setWantsKeyboardFocus(true);
     setResizable(true, true);
     setResizeLimits(juce::roundToInt(designWidth * minimumScale),
                     juce::roundToInt(designHeight * minimumScale),
@@ -407,7 +424,7 @@ void SampleDicerAudioProcessorEditor::showOptions()
 {
     auto panel = std::make_unique<OptionsPanel>(
         processor.state, scalePresetIndex, themeIndex,
-        processor.wrapperType == juce::AudioProcessor::wrapperType_Standalone,
+        processor.getDiceSubfolders(),
         [safeEditor = juce::Component::SafePointer<SampleDicerAudioProcessorEditor>(this)] (int index)
         {
             if (safeEditor != nullptr) safeEditor->applyScalePreset(index);
@@ -419,6 +436,17 @@ void SampleDicerAudioProcessorEditor::showOptions()
         [safeEditor = juce::Component::SafePointer<SampleDicerAudioProcessorEditor>(this)] (bool enabled)
         {
             if (safeEditor != nullptr) safeEditor->setGlitchVisualsEnabled(enabled);
+        },
+        [safeEditor = juce::Component::SafePointer<SampleDicerAudioProcessorEditor>(this)] (bool enabled)
+        {
+            if (safeEditor == nullptr) return;
+            safeEditor->processor.setDefaultDisableMinFade(enabled);
+            for (auto& view : safeEditor->slots)
+                if (view != nullptr) view->forceRepaint();
+        },
+        [safeEditor = juce::Component::SafePointer<SampleDicerAudioProcessorEditor>(this)] (bool enabled)
+        {
+            if (safeEditor != nullptr) safeEditor->processor.setDiceSubfolders(enabled);
         });
     juce::CallOutBox::launchAsynchronously(std::move(panel), options.getScreenBounds(), nullptr);
 }
@@ -472,7 +500,8 @@ void SampleDicerAudioProcessorEditor::setInterfaceTextGlitch(bool enabled, uint3
     key.setButtonText(text("KEY", 21));
     pte.setButtonText(text("PTE", 22));
     roundRobin.setButtonText(text("RR", 26));
-    back.setButtonText(text("<< BACK", 23));
+    back.setButtonText(text("<<", 23));
+    forward.setButtonText(text(">>", 27));
     samples.setButtonText(text("SAMPLES", 24));
     params.setButtonText(text("PARAMS", 25));
     for (size_t i = 0; i < slots.size(); ++i)
@@ -513,6 +542,9 @@ void SampleDicerAudioProcessorEditor::updateComponentColours()
 {
     lookAndFeel.setTheme(currentTheme);
     dice.setTheme(currentTheme);
+    triggerButton.setTheme(currentTheme);
+    outputMeter.setTheme(currentTheme);
+    dragExportButton.setTheme(currentTheme);
     for (auto& view : slots)
         if (view != nullptr) view->setTheme(currentTheme);
     for (auto& label : randomLabels)
@@ -532,11 +564,8 @@ void SampleDicerAudioProcessorEditor::updateComponentColours()
     }
     options.setColour(juce::HyperlinkButton::textColourId, currentTheme.mutedText);
     about.setColour(juce::HyperlinkButton::textColourId, currentTheme.mutedText);
-    if (processor.wrapperType == juce::AudioProcessor::wrapperType_Standalone)
-    {
-        quickExportButton.setColour(juce::TextButton::buttonColourId, currentTheme.button);
-        quickExportButton.setColour(juce::TextButton::textColourOffId, currentTheme.primaryText);
-    }
+    quickExportButton.setColour(juce::TextButton::buttonColourId, currentTheme.button);
+    quickExportButton.setColour(juce::TextButton::textColourOffId, currentTheme.primaryText);
     sampleBrowserModal.setColors(currentTheme.accent, currentTheme.background, currentTheme.panel, currentTheme.button);
     content.sendLookAndFeelChange();
     repaint();
@@ -624,7 +653,7 @@ void SampleDicerAudioProcessorEditor::paint(juce::Graphics& g)
     g.addTransform(content.getTransform());
     g.setColour(currentTheme.accent);
     g.setFont(juce::FontOptions(25.0f, juce::Font::bold));
-    g.drawText(glitchTitleText, 20, 10, 360, 36, juce::Justification::centredLeft);
+    g.drawText(glitchTitleText, 20, 10, 206, 36, juce::Justification::centredLeft);
 }
 
 void SampleDicerAudioProcessorEditor::resized()
@@ -638,12 +667,14 @@ void SampleDicerAudioProcessorEditor::resized()
 
     content.setTransform(juce::AffineTransform::scale(scale).translated(offsetX, offsetY));
 
-    options.setBounds(designWidth - 236, 12, 68, 24);
-    about.setBounds(designWidth - 165, 12, 55, 24);
-    if (processor.wrapperType == juce::AudioProcessor::wrapperType_Standalone)
-        quickExportButton.setBounds(designWidth - 350, 10, 108, 28);
-    masterLabel.setBounds(designWidth - 108, 12, 52, 24);
-    masterVolume.setBounds(designWidth - 54, 3, 42, 42);
+    triggerButton.setBounds(232, 11, 32, 26);
+    outputMeter.setBounds(272, 12, 90, 24);
+    dragExportButton.setBounds(370, 11, 86, 26);
+    quickExportButton.setBounds(462, 10, 112, 28);
+    options.setBounds(580, 12, 68, 24);
+    about.setBounds(652, 12, 55, 24);
+    masterLabel.setBounds(710, 12, 52, 24);
+    masterVolume.setBounds(766, 3, 42, 42);
     auto area = content.getLocalBounds().reduced(20);
     area.removeFromTop(42);
     for (auto& view : slots)
@@ -680,7 +711,9 @@ void SampleDicerAudioProcessorEditor::resized()
     roundRobin.setBounds(performanceRow.reduced(0, 5));
     auto buttons = area.reduced(12, 0);
     auto generationButtons = buttons.removeFromTop(58);
-    back.setBounds(generationButtons.removeFromLeft(82).reduced(0, 2));
+    back.setBounds(generationButtons.removeFromLeft(42).reduced(0, 2));
+    generationButtons.removeFromLeft(4);
+    forward.setBounds(generationButtons.removeFromLeft(42).reduced(0, 2));
     generationButtons.removeFromLeft(6);
     dice.setBounds(generationButtons.reduced(0, 2));
     buttons.removeFromTop(4);
@@ -729,7 +762,12 @@ void SampleDicerAudioProcessorEditor::timerCallback()
         if ((glitchFlashFrames & 1) == 0)
             applyGlitchThemeFrame();
     }
-    for (auto& view : slots) if (view != nullptr) { view->refresh(); view->repaint(); }
+    outputMeter.updateLevels(processor.consumePeakLevel(0), processor.consumePeakLevel(1));
+    back.setEnabled(processor.canGoBack());
+    forward.setEnabled(processor.canGoForward());
+    for (auto& view : slots)
+        if (view != nullptr)
+            view->refresh();
 }
 
 void SampleDicerAudioProcessorEditor::openSampleBrowserForSlot(int slot)
@@ -747,6 +785,14 @@ bool SampleDicerAudioProcessorEditor::keyPressed(const juce::KeyPress& keyPress)
 {
     if (sampleBrowserModal.isVisible())
         return sampleBrowserModal.keyPressed(keyPress);
+
+    if (keyPress == juce::KeyPress::spaceKey
+        && dynamic_cast<juce::TextEditor*>(juce::Component::getCurrentlyFocusedComponent()) == nullptr)
+    {
+        processor.triggerUiNote(true);
+        processor.triggerUiNote(false);
+        return true;
+    }
 
     return AudioProcessorEditor::keyPressed(keyPress);
 }

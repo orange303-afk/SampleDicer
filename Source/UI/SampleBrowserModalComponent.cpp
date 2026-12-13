@@ -84,8 +84,10 @@ void SampleBrowserModalComponent::initCommon()
             juce::File::getSpecialLocation(juce::File::userMusicDirectory));
 
         activeFileChooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
-            [this](const juce::FileChooser& fc)
+            [safe = juce::Component::SafePointer<SampleBrowserModalComponent>(this)](const juce::FileChooser& fc)
             {
+                if (safe == nullptr)
+                    return;
                 auto result = fc.getResult();
                 if (result.isDirectory())
                 {
@@ -93,10 +95,11 @@ void SampleBrowserModalComponent::initCommon()
                     if (rootId > 0)
                     {
                         SampleScanner::getInstance().startScan(rootId);
-                        refreshRoots();
-                        navigateToFolder(result.getFullPathName());
+                        safe->refreshRoots();
+                        safe->navigateToFolder(result.getFullPathName());
                     }
                 }
+                safe->activeFileChooser.reset();
             });
     };
     addAndMakeVisible(addRootButton);
@@ -217,6 +220,7 @@ void SampleBrowserModalComponent::initCommon()
 
 SampleBrowserModalComponent::~SampleBrowserModalComponent()
 {
+    activeFileChooser.reset();
     stopTimer();
     searchPool.removeAllJobs(true, 5000);
     SampleScanner::getInstance().removeListener(this);
@@ -699,8 +703,10 @@ void SampleBrowserModalComponent::exportDatabaseToFile()
 
     activeFileChooser->launchAsync(
         juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::warnAboutOverwriting,
-        [this](const juce::FileChooser& fc)
+        [safe = juce::Component::SafePointer<SampleBrowserModalComponent>(this)](const juce::FileChooser& fc)
         {
+            if (safe == nullptr)
+                return;
             auto result = fc.getResult();
             if (result != juce::File())
             {
@@ -710,13 +716,14 @@ void SampleBrowserModalComponent::exportDatabaseToFile()
                 bool ok = SampleDatabase::getInstance().exportDatabase(result);
                 if (ok)
                 {
-                    scannerStatusLabel.setText("Database exported: " + result.getFileName(), juce::dontSendNotification);
+                    safe->scannerStatusLabel.setText("Database exported: " + result.getFileName(), juce::dontSendNotification);
                 }
                 else
                 {
-                    scannerStatusLabel.setText("Export failed!", juce::dontSendNotification);
+                    safe->scannerStatusLabel.setText("Export failed!", juce::dontSendNotification);
                 }
             }
+            safe->activeFileChooser.reset();
         });
 }
 

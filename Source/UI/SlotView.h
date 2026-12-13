@@ -3,6 +3,7 @@
 #include <JuceHeader.h>
 
 #include "Controls.h"
+#include "Database/SampleDatabase.h"
 #include "PluginProcessor.h"
 #include "Theme.h"
 
@@ -18,6 +19,7 @@ public:
     bool isInterestedInFileDrag(const juce::StringArray&) override { return true; }
     void filesDropped(const juce::StringArray&, int, int) override;
     void refresh();
+    void forceRepaint() { visualStateValid = false; repaint(); }
     void setTheme(const DicerTheme&);
     void setGlitchVisuals(bool enabled, uint32_t seed);
     void mouseDown(const juce::MouseEvent&) override;
@@ -48,12 +50,14 @@ private:
     juce::ToggleButton slotLock { "LOCK" };
     juce::ToggleButton slotMute { "MUTE" };
     juce::ToggleButton slotSolo { "SOLO" };
+    juce::ToggleButton slotReverse { "REV" };
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> lockLink;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> muteLink;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> soloLink;
-    std::array<DisplaySlider, 5> knobs;
-    std::array<juce::Label, 5> labels;
-    std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>, 5> links;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> reverseLink;
+    std::array<DisplaySlider, 6> knobs;
+    std::array<juce::Label, 6> labels;
+    std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>, 6> links;
     juce::AudioFormatManager thumbnailFormats;
     juce::AudioThumbnailCache thumbnailCache { 8 };
     juce::AudioThumbnail thumbnail { 512, thumbnailFormats, thumbnailCache };
@@ -71,5 +75,18 @@ private:
     float rangeDragFade = 1.0f;
     bool glitchVisuals = false;
     uint32_t glitchSeed = 0;
+    juce::String fadeBadgeText;
+    int fadeBadgeFrames = 0;
+    bool visualStateValid = false;
+    float lastPlayhead = -1.0f;
+    float lastGain = 0.0f;
+    float lastStart = 0.0f;
+    float lastShift = 0.0f;
+    float lastFade = 1.0f;
+    float lastStartFadeLength = 10.0f;
+    float lastFadeLength = 10.0f;
+    float lastStartFadeCurve = 0.0f;
+    float lastFadeCurve = 0.0f;
+    bool lastDisableFades = false;
     DicerTheme theme;
 };

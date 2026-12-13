@@ -64,6 +64,7 @@ public:
         testOverlappingRootsKeepOwnership();
         testScannerSurvivesCancel();
         testScannerSingletonUsesSharedDatabase();
+        testNestedSubfolderQueriesWorkOnHostPaths();
     }
 
 private:
@@ -355,6 +356,38 @@ private:
 
         expect(waitUntil([&] { return ! scanner.isScanning(); }, 5000));
         expectEquals(static_cast<int>(db.getFilesInFolder(keepFolder.getFullPathName()).size()), 1);
+    }
+
+    void testNestedSubfolderQueriesWorkOnHostPaths()
+    {
+        beginTest("Recursive queries and root ownership checks work with nested folders on all OS path separators");
+
+        juce::TemporaryFile directory;
+        const auto folder = directory.getFile();
+        folder.createDirectory();
+
+        const auto rootFolder = folder.getChildFile("root");
+        const auto subFolder = rootFolder.getChildFile("drums");
+        const auto deepFolder = subFolder.getChildFile("kicks");
+        deepFolder.createDirectory();
+
+        sampledicer::SampleDatabase db(folder.getChildFile("library.db"));
+        const auto rootId = db.addConnectedRoot(rootFolder);
+        expect(rootId > 0);
+
+        const auto fileA = rootFolder.getChildFile("top.wav");
+        const auto fileB = subFolder.getChildFile("snare.wav");
+        const auto fileC = deepFolder.getChildFile("kick.wav");
+
+        expect(db.publishScan(rootId,
+                              { makeFolder(rootFolder, 1), makeFolder(subFolder, 1), makeFolder(deepFolder, 1) },
+                              { makeFile(fileA, rootId), makeFile(fileB, rootId), makeFile(fileC, rootId) },
+                              3, 3, 100));
+
+        expect(db.isFolderInsideConnectedRoot(deepFolder));
+        expectEquals(db.findRootIdForFolder(deepFolder), rootId);
+        expectEquals(db.getAllFilesInFolderRecursive(rootFolder).size(), 3);
+        expectEquals(static_cast<int>(db.getAllFilesInFolderRecursiveRecords(subFolder.getFullPathName()).size()), 2);
     }
 };
 

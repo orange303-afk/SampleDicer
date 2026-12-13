@@ -50,32 +50,39 @@ SlotView::SlotView(SampleDicerAudioProcessor& p, int index)
     addAndMakeVisible(slotMute);
     slotSolo.setTooltip("Solo this slot; when any slot is soloed, only soloed slots are heard");
     addAndMakeVisible(slotSolo);
+    slotReverse.setTooltip("Play this slot in reverse between Start and Fade End");
+    addAndMakeVisible(slotReverse);
     lockLink = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
         processor.state, "slot" + juce::String(index + 1) + ".lock", slotLock);
     muteLink = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
         processor.state, "slot" + juce::String(index + 1) + ".mute", slotMute);
     soloLink = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
         processor.state, "slot" + juce::String(index + 1) + ".solo", slotSolo);
+    reverseLink = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
+        processor.state, "slot" + juce::String(index + 1) + ".reverse", slotReverse);
 
-    const std::array<juce::String, 5> names { "VOLUME", "PITCH", "START", "SHIFT", "FADE" };
-    const std::array<juce::String, 5> ids { "gain", "pitch", "start", "shift", "fade" };
-    const std::array<juce::String, 5> suffixes { " dB", " st", " %", " ms", " %" };
+    const std::array<juce::String, 6> names { "VOLUME", "PAN", "PITCH", "START", "SHIFT", "FADE" };
+    const std::array<juce::String, 6> ids { "gain", "pan", "pitch", "start", "shift", "fade" };
+    const std::array<juce::String, 6> suffixes { " dB", "", " st", " %", " ms", " %" };
     for (size_t k = 0; k < knobs.size(); ++k)
     {
         labels[k].setText(names[k], juce::dontSendNotification);
         labels[k].setJustificationType(juce::Justification::centred);
         labels[k].setFont(juce::FontOptions(10.5f, juce::Font::bold));
         knobs[k].setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);
-        knobs[k].setTextBoxStyle(juce::Slider::TextBoxBelow, false, 72, 18);
-        knobs[k].setDisplayScale(k == 2 || k == 4 ? 100.0 : 1.0);
+        knobs[k].setTextBoxStyle(juce::Slider::TextBoxBelow, false, 68, 18);
+        knobs[k].setDisplayScale(k == 3 || k == 5 ? 100.0 : 1.0);
         knobs[k].setTextValueSuffix(suffixes[k]);
         addAndMakeVisible(labels[k]); addAndMakeVisible(knobs[k]);
         links[k] = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(
             processor.state, "slot" + juce::String(index + 1) + "." + ids[k], knobs[k]);
     }
-    knobs[2].onValueChange = [this]
+    knobs[1].setPanDisplay(true);
+    knobs[1].setDoubleClickReturnValue(true, 0.0);
+    knobs[1].setTooltip("Stereo pan (double-click to center)");
+    knobs[3].onValueChange = [this]
     {
-        const auto start = static_cast<float>(knobs[2].getValue());
+        const auto start = static_cast<float>(knobs[3].getValue());
         const auto fade = processor.state.getRawParameterValue(
             "slot" + juce::String(slot + 1) + ".fade")->load();
         if (start > fade)
@@ -83,9 +90,9 @@ SlotView::SlotView(SampleDicerAudioProcessor& p, int index)
                     "slot" + juce::String(slot + 1) + ".fade"))
                 parameter->setValueNotifyingHost(parameter->convertTo0to1(start));
     };
-    knobs[4].onValueChange = [this]
+    knobs[5].onValueChange = [this]
     {
-        const auto fade = static_cast<float>(knobs[4].getValue());
+        const auto fade = static_cast<float>(knobs[5].getValue());
         const auto start = processor.state.getRawParameterValue(
             "slot" + juce::String(slot + 1) + ".start")->load();
         if (fade < start)
@@ -93,10 +100,10 @@ SlotView::SlotView(SampleDicerAudioProcessor& p, int index)
                     "slot" + juce::String(slot + 1) + ".start"))
                 parameter->setValueNotifyingHost(parameter->convertTo0to1(fade));
     };
-    knobs[1].setShiftFineSteps(1.0, 0.1);
-    knobs[1].setAdaptiveDecimalDisplay(true);
-    knobs[1].setDoubleClickReturnValue(true, 0.0);
-    knobs[1].setTooltip("Whole semitones by default; hold Shift for 0.1 semitone precision");
+    knobs[2].setShiftFineSteps(1.0, 0.1);
+    knobs[2].setAdaptiveDecimalDisplay(true);
+    knobs[2].setDoubleClickReturnValue(true, 0.0);
+    knobs[2].setTooltip("Whole semitones by default; hold Shift for 0.1 semitone precision");
     previous.onClick = [this] { processor.browse(slot, -1); refresh(); };
     next.onClick = [this] { processor.browse(slot, 1); refresh(); };
     slotDice.onClick = [this]
@@ -127,6 +134,8 @@ void SlotView::setTheme(const DicerTheme& newTheme)
     slotMute.setColour(juce::ToggleButton::textColourId, theme.secondaryText);
     slotSolo.setColour(juce::ToggleButton::tickColourId, theme.accent);
     slotSolo.setColour(juce::ToggleButton::textColourId, theme.secondaryText);
+    slotReverse.setColour(juce::ToggleButton::tickColourId, theme.accent);
+    slotReverse.setColour(juce::ToggleButton::textColourId, theme.secondaryText);
     slotDice.setTheme(theme);
     slotBrowse.setTheme(theme);
     clearSlot.setTheme(theme);
@@ -141,7 +150,7 @@ void SlotView::setGlitchVisuals(bool enabled, uint32_t seed)
     glitchSeed = seed + static_cast<uint32_t>(slot) * 0x9e3779b9u;
     displayedPadTitle.clear();
     displayedSampleName.clear();
-    const std::array<juce::String, 5> names { "VOLUME", "PITCH", "START", "SHIFT", "FADE" };
+    const std::array<juce::String, 6> names { "VOLUME", "PAN", "PITCH", "START", "SHIFT", "FADE" };
     for (size_t i = 0; i < labels.size(); ++i)
         labels[i].setText(enabled ? makeZalgoText(names[i], glitchSeed + static_cast<uint32_t>(i * 97))
                                   : names[i],
@@ -223,6 +232,7 @@ void SlotView::paint(juce::Graphics& g)
             g.setColour(theme.accent.withAlpha(0.30f));
             g.drawRect(selection, 1);
         }
+        const bool fadesDisabled = processor.state.getRawParameterValue("global.disableMinFade")->load() > 0.5f;
         const auto startFadeLengthMs = processor.state.getRawParameterValue(
             "slot" + juce::String(slot + 1) + ".startFadeLength")->load();
         const auto startFadeCurve = processor.state.getRawParameterValue(
@@ -231,7 +241,7 @@ void SlotView::paint(juce::Graphics& g)
             ? static_cast<float>((startFadeLengthMs * 0.001) / thumbnail.getTotalLength()) : 0.0f;
         const auto startFadeEndX = shiftedArea.getX() + juce::roundToInt(
             juce::jmin(fade, start + startFadeFraction) * shiftedArea.getWidth());
-        if (startFadeEndX > startX)
+        if (! fadesDisabled && startFadeEndX > startX)
         {
             juce::ColourGradient startGradient(theme.accent.withAlpha(0.42f),
                                                 static_cast<float>(startX), 0.0f,
@@ -279,7 +289,7 @@ void SlotView::paint(juce::Graphics& g)
             ? static_cast<float>((fadeLengthMs * 0.001) / thumbnail.getTotalLength()) : 0.0f;
         const auto fadeStartX = shiftedArea.getX() + juce::roundToInt(
             juce::jmax(start, fade - fadeFraction) * shiftedArea.getWidth());
-        if (fadeStartX < fadeX)
+        if (! fadesDisabled && fadeStartX < fadeX)
         {
             juce::ColourGradient fadeGradient(theme.fade.withAlpha(0.02f),
                                                static_cast<float>(fadeStartX), 0.0f,
@@ -333,6 +343,18 @@ void SlotView::paint(juce::Graphics& g)
             g.setColour(theme.playhead);
             g.drawVerticalLine(playheadX, static_cast<float>(waveformArea.getY() + 2),
                                static_cast<float>(waveformArea.getBottom() - 2));
+        }
+
+        if (fadeBadgeFrames > 0 && fadeBadgeText.isNotEmpty())
+        {
+            const auto badgeArea = waveformArea.withSizeKeepingCentre(136, 16).withY(waveformArea.getY() + 2);
+            g.setColour(theme.background.withAlpha(0.88f));
+            g.fillRoundedRectangle(badgeArea.toFloat(), 4.0f);
+            g.setColour(theme.accent.withAlpha(0.75f));
+            g.drawRoundedRectangle(badgeArea.toFloat(), 4.0f, 1.0f);
+            g.setColour(theme.primaryText);
+            g.setFont(juce::FontOptions(9.5f, juce::Font::bold));
+            g.drawText(fadeBadgeText, badgeArea, juce::Justification::centred, false);
         }
     }
     else
@@ -560,10 +582,11 @@ void SlotView::mouseWheelMove(const juce::MouseEvent& event,
             static_cast<float>(waveformArea.getY() + 3));
         return std::abs(y - juce::roundToInt(curveY));
     };
+    const bool fadesDisabled = processor.state.getRawParameterValue("global.disableMinFade")->load() > 0.5f;
     const auto startCurveDistance = curveDistance(startX, startFadeEndX, startFadeCurve, true);
     const auto fadeCurveDistance = curveDistance(fadeStartX, fadeX, fadeCurve, false);
-    const auto overStartFade = std::abs(x - startX) <= 8 || startCurveDistance <= 7;
-    const auto overEndFade = std::abs(x - fadeX) <= 8 || fadeCurveDistance <= 7;
+    const auto overStartFade = ! fadesDisabled && (std::abs(x - startX) <= 8 || startCurveDistance <= 7);
+    const auto overEndFade = ! fadesDisabled && (std::abs(x - fadeX) <= 8 || fadeCurveDistance <= 7);
     const auto delta = wheel.deltaY != 0.0f ? wheel.deltaY : wheel.deltaX;
 
     if (!overStartFade && !overEndFade)
@@ -602,6 +625,16 @@ void SlotView::mouseWheelMove(const juce::MouseEvent& event,
         parameter->beginChangeGesture();
         parameter->setValueNotifyingHost(parameter->convertTo0to1(nextValue));
         parameter->endChangeGesture();
+
+        const auto nextLength = adjustCurve
+            ? (adjustStartFade ? startFadeLength : fadeLength)
+            : nextValue;
+        const auto nextCurve = adjustCurve
+            ? nextValue
+            : (adjustStartFade ? startFadeCurve : fadeCurve);
+        fadeBadgeText = (adjustStartFade ? "FADE IN " : "FADE OUT ")
+            + juce::String(nextLength, 0) + " ms  c:" + juce::String(nextCurve, 2);
+        fadeBadgeFrames = 72;
         repaint();
     }
 }
@@ -610,7 +643,7 @@ void SlotView::resized()
 {
     auto area = getLocalBounds().reduced(10);
     auto header = area.removeFromTop(25);
-    title.setBounds(header.removeFromLeft(130));
+    title.setBounds(header.removeFromLeft(120));
     previous.setBounds(header.removeFromLeft(27));
     clearSlot.setBounds(header.removeFromRight(27));
     header.removeFromRight(3);
@@ -619,15 +652,17 @@ void SlotView::resized()
     slotDice.setBounds(header.removeFromRight(27));
     header.removeFromRight(3);
     next.setBounds(header.removeFromRight(27));
-    slotLock.setBounds(header.removeFromRight(58));
+    slotLock.setBounds(header.removeFromRight(54));
     header.removeFromRight(3);
-    slotSolo.setBounds(header.removeFromRight(54));
+    slotSolo.setBounds(header.removeFromRight(50));
     header.removeFromRight(3);
-    slotMute.setBounds(header.removeFromRight(56));
+    slotMute.setBounds(header.removeFromRight(52));
+    header.removeFromRight(3);
+    slotReverse.setBounds(header.removeFromRight(48));
     file.setBounds(header.reduced(6, 0));
     waveformArea = area.removeFromTop(36);
     area.removeFromTop(3);
-    const auto width = area.getWidth() / 5;
+    const auto width = area.getWidth() / static_cast<int>(knobs.size());
     for (size_t k = 0; k < knobs.size(); ++k)
     {
         auto column = area.removeFromLeft(width);
@@ -646,7 +681,7 @@ void SlotView::locateMissingSample()
     const juce::File missing(processor.missingSamplePath(slot));
     locateChooser = std::make_unique<juce::FileChooser>("Locate missing sample",
                                                        missing.getParentDirectory(),
-                                                       "*.wav;*.aif;*.aiff;*.flac;*.mp3;*.ogg");
+                                                       sampledicer::SampleDatabase::supportedAudioWildcard());
     locateChooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
         [safe = juce::Component::SafePointer<SlotView>(this)](const juce::FileChooser& chooser)
         {
@@ -666,33 +701,85 @@ void SlotView::refresh()
         ? current.getFileNameWithoutExtension()
         : ("SLOT " + juce::String(slot + 1));
 
-    if (padTitle != displayedPadTitle || glitchVisuals != displayedWithGlitch
-        || (glitchVisuals && glitchSeed != displayedGlitchSeed))
+    const bool glitchChanged = glitchVisuals != displayedWithGlitch
+        || (glitchVisuals && glitchSeed != displayedGlitchSeed);
+    bool needsRepaint = glitchChanged;
+
+    if (padTitle != displayedPadTitle || glitchChanged)
     {
         displayedPadTitle = padTitle;
-        displayedWithGlitch = glitchVisuals;
-        displayedGlitchSeed = glitchSeed;
         title.setText(glitchVisuals ? makeZalgoText(padTitle, glitchSeed) : padTitle,
                       juce::dontSendNotification);
         title.setTooltip(current.existsAsFile() ? current.getFullPathName() : ("Slot " + juce::String(slot + 1)));
     }
 
-    if (name != displayedSampleName || glitchVisuals != displayedWithGlitch
-        || (glitchVisuals && glitchSeed != displayedGlitchSeed))
+    if (name != displayedSampleName || glitchChanged)
     {
         displayedSampleName = name;
         file.setText(glitchVisuals ? makeZalgoText(name, glitchSeed + 0x51ed270bu) : name,
                      juce::dontSendNotification);
-            file.setTooltip(processor.isSampleMissing(slot)
-                            ? "Missing file - click to locate: " + processor.missingSamplePath(slot)
-                            : current.existsAsFile() ? current.getFullPathName() : juce::String());
+        file.setTooltip(processor.isSampleMissing(slot)
+                        ? "Missing file - click to locate: " + processor.missingSamplePath(slot)
+                        : current.existsAsFile() ? current.getFullPathName() : juce::String());
     }
+
+    displayedWithGlitch = glitchVisuals;
+    displayedGlitchSeed = glitchSeed;
+
     if (current != displayedFile)
     {
         displayedFile = current;
         thumbnail.clear();
         if (current.existsAsFile())
             thumbnail.setSource(new juce::FileInputSource(current));
-        repaint();
+        needsRepaint = true;
     }
+
+    if (fadeBadgeFrames > 0)
+    {
+        --fadeBadgeFrames;
+        needsRepaint = true;
+    }
+
+    const auto prefix = "slot" + juce::String(slot + 1);
+    const auto playhead = processor.playheadPosition(slot);
+    const auto gain = processor.state.getRawParameterValue(prefix + ".gain")->load();
+    const auto start = processor.state.getRawParameterValue(prefix + ".start")->load();
+    const auto shift = processor.state.getRawParameterValue(prefix + ".shift")->load();
+    const auto fade = processor.state.getRawParameterValue(prefix + ".fade")->load();
+    const auto startFadeLength = processor.state.getRawParameterValue(prefix + ".startFadeLength")->load();
+    const auto fadeLength = processor.state.getRawParameterValue(prefix + ".fadeLength")->load();
+    const auto startFadeCurve = processor.state.getRawParameterValue(prefix + ".startFadeCurve")->load();
+    const auto fadeCurve = processor.state.getRawParameterValue(prefix + ".fadeCurve")->load();
+    const bool disableFades = processor.state.getRawParameterValue("global.disableMinFade")->load() > 0.5f;
+
+    const auto differs = [](float a, float b) { return std::abs(a - b) > 1.0e-5f; };
+    if (! visualStateValid
+        || differs(playhead, lastPlayhead)
+        || differs(gain, lastGain)
+        || differs(start, lastStart)
+        || differs(shift, lastShift)
+        || differs(fade, lastFade)
+        || differs(startFadeLength, lastStartFadeLength)
+        || differs(fadeLength, lastFadeLength)
+        || differs(startFadeCurve, lastStartFadeCurve)
+        || differs(fadeCurve, lastFadeCurve)
+        || disableFades != lastDisableFades)
+    {
+        lastPlayhead = playhead;
+        lastGain = gain;
+        lastStart = start;
+        lastShift = shift;
+        lastFade = fade;
+        lastStartFadeLength = startFadeLength;
+        lastFadeLength = fadeLength;
+        lastStartFadeCurve = startFadeCurve;
+        lastFadeCurve = fadeCurve;
+        lastDisableFades = disableFades;
+        visualStateValid = true;
+        needsRepaint = true;
+    }
+
+    if (needsRepaint)
+        repaint(waveformArea);
 }

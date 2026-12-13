@@ -94,6 +94,7 @@ public:
 
     static bool isSupportedAudioFile(const juce::File& file);
     static bool isSupportedAudioExtension(const juce::String& ext);
+    static juce::String supportedAudioWildcard() { return "*.wav;*.aif;*.aiff;*.flac;*.mp3;*.ogg"; }
 
 private:
     bool createTables();

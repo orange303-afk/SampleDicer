@@ -123,6 +123,7 @@ public:
         testExistingFileIsPreservedOnFailure();
         testClippingIsReported();
         testPcmFormatIs24BitStereo();
+        testDisableMinFadeOfflineExport();
     }
 
 private:
@@ -417,6 +418,22 @@ private:
         const auto result = renderSnapshot(snapshot, samples);
         expect(! result.success);
         expect(result.error.contains("600"));
+    }
+
+    void testDisableMinFadeOfflineExport()
+    {
+        beginTest("Offline export honours disableMinFade at sample 0");
+
+        auto parameters = makeParameters();
+        parameters.slots[0].startFadeLengthMs = 20.0f;
+        parameters.slots[0].fadeLengthMs = 20.0f;
+        parameters.global.disableMinFade = true;
+
+        std::vector<float> samples;
+        const auto result = renderSnapshot(makeSnapshot(0.5f, 4800, parameters), samples);
+        expect(result.success);
+        expect(! samples.empty());
+        expect(std::abs(samples[0] - 0.5f) < 1.0e-4f);
     }
 };
 

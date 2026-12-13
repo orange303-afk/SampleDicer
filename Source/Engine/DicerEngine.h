@@ -48,14 +48,18 @@ public:
 
     uint32_t glitchVisualGeneration() const noexcept;
     uint64_t triggeredNoteCount() const noexcept;
+    float consumePeakLevel(int channel) noexcept;
 
 private:
+    static constexpr int maxVoicePool = 24;
+
     struct Voice
     {
         double position = -1.0;
         int delay = 0;
         float velocity = 1.0f;
         float gainDb = 0.0f;
+        float pan = 0.0f;
         float pitch = 0.0f;
         float start = 0.0f;
         float shift = 0.0f;
@@ -65,7 +69,9 @@ private:
         float startFadeCurve = 0.0f;
         float fadeCurve = 0.0f;
         uint32_t generation = 0;
+        uint64_t triggerOrder = 0;
         bool playing = false;
+        bool reverse = false;
         const SampleData* data = nullptr;
         int dataIndex = -1;
         bool retiring = false;
@@ -76,8 +82,7 @@ private:
 
     struct Slot
     {
-        std::array<Voice, 16> voices;
-        int nextVoice = 0;
+        std::array<Voice, maxVoicePool> voices;
         int displayVoice = -1;
         std::atomic<float> displayPosition { -1.0f };
     };
@@ -108,6 +113,8 @@ private:
     std::array<SampleExchange::AudioState, SampleExchange::targetCount> sampleStates;
     SampleExchange exchange;
     juce::ADSR masterEnvelope;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> masterGainSmoothed;
+    bool masterGainInitialised = false;
     double hostRate = 44100.0;
     int maxBlock = 512;
 
@@ -117,14 +124,18 @@ private:
     std::array<uint16_t, 16 * 128> heldNoteCounts {};
     int heldNotes = 0;
     uint64_t triggerCount = 0;
+    uint64_t voiceOrderCounter = 0;
     std::atomic<bool> stopRequested { false };
+    std::atomic<float> outputPeakL { 0.0f };
+    std::atomic<float> outputPeakR { 0.0f };
 
     uint32_t audioRngState = 0x9e3779b9u;
 
     static constexpr int glitchDelayCapacity = 65536;
     static constexpr int glitchStutterCapacity = 8192;
-    std::array<std::array<float, glitchDelayCapacity>, 2> glitchDelayBuffer {};
-    std::array<std::array<float, glitchStutterCapacity>, 2> glitchStutterBuffer {};
+    juce::AudioBuffer<float> glitchDelayBuffer;
+    juce::AudioBuffer<float> glitchStutterBuffer;
+    bool glitchBuffersDirty = false;
     std::array<float, 2> glitchHeldSample {};
     int glitchWritePosition = 0;
     int glitchDelaySamples = 1;

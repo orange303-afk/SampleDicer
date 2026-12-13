@@ -2,6 +2,15 @@
 
 juce::String DisplaySlider::getTextFromValue(double value)
 {
+    if (panDisplay)
+    {
+        if (std::abs(value) < 0.005)
+            return "C";
+        if (value < 0.0)
+            return "L" + juce::String(juce::roundToInt(-value * 100.0));
+        return "R" + juce::String(juce::roundToInt(value * 100.0));
+    }
+
     const auto displayed = value * displayScale;
     auto decimals = displayScale == 1.0 ? 1 : 0;
     if (adaptiveDecimalDisplay && std::abs(displayed - std::round(displayed)) < 0.00001)
@@ -11,6 +20,18 @@ juce::String DisplaySlider::getTextFromValue(double value)
 
 double DisplaySlider::getValueFromText(const juce::String& text)
 {
+    if (panDisplay)
+    {
+        const auto trimmed = text.trim().toUpperCase();
+        if (trimmed == "C")
+            return 0.0;
+        if (trimmed.startsWithChar('L'))
+            return -juce::jlimit(0.0, 1.0, trimmed.substring(1).retainCharacters("0123456789.").getDoubleValue() / 100.0);
+        if (trimmed.startsWithChar('R'))
+            return juce::jlimit(0.0, 1.0, trimmed.substring(1).retainCharacters("0123456789.").getDoubleValue() / 100.0);
+        return juce::jlimit(-1.0, 1.0, trimmed.retainCharacters("-0123456789.").getDoubleValue());
+    }
+
     return text.retainCharacters("-0123456789.").getDoubleValue() / displayScale;
 }
 
@@ -150,4 +171,186 @@ void ClearSlotButton::paintButton(juce::Graphics& g, bool highlighted, bool down
     g.setColour(highlighted ? theme.fade.brighter(0.20f) : theme.fade);
     g.drawLine(juce::Line<float>(bounds.getTopLeft(), bounds.getBottomRight()), 1.8f);
     g.drawLine(juce::Line<float>(bounds.getTopRight(), bounds.getBottomLeft()), 1.8f);
+}
+
+TriggerButton::TriggerButton() : theme(availableThemes().front())
+{
+    setMouseCursor(juce::MouseCursor::PointingHandCursor);
+}
+
+void TriggerButton::paint(juce::Graphics& g)
+{
+    const auto bounds = getLocalBounds().toFloat();
+    auto background = pressed ? theme.accent : theme.button;
+    if (! pressed && hovered)
+        background = background.brighter(0.12f);
+
+    g.setColour(background);
+    g.fillRoundedRectangle(bounds, 6.0f);
+    g.setColour(pressed ? theme.accent : theme.controlTrack);
+    g.drawRoundedRectangle(bounds.reduced(0.5f), 6.0f, 1.0f);
+
+    const auto icon = bounds.withSizeKeepingCentre(9.0f, 10.0f);
+    juce::Path triangle;
+    triangle.addTriangle(icon.getX() + 1.0f, icon.getY(),
+                         icon.getX() + 1.0f, icon.getBottom(),
+                         icon.getRight(), icon.getCentreY());
+    g.setColour(pressed ? theme.background : theme.accent);
+    g.fillPath(triangle);
+}
+
+void TriggerButton::mouseEnter(const juce::MouseEvent&)
+{
+    hovered = true;
+    repaint();
+}
+
+void TriggerButton::mouseExit(const juce::MouseEvent&)
+{
+    hovered = false;
+    repaint();
+}
+
+void TriggerButton::mouseDown(const juce::MouseEvent&)
+{
+    pressed = true;
+    repaint();
+    if (onNoteOn)
+        onNoteOn();
+}
+
+void TriggerButton::mouseUp(const juce::MouseEvent&)
+{
+    if (! pressed)
+        return;
+    pressed = false;
+    repaint();
+    if (onNoteOff)
+        onNoteOff();
+}
+
+DragExportButton::DragExportButton() : theme(availableThemes().front())
+{
+    setMouseCursor(juce::MouseCursor::DraggingHandCursor);
+}
+
+void DragExportButton::paint(juce::Graphics& g)
+{
+    const auto bounds = getLocalBounds().toFloat();
+    auto background = theme.button;
+    if (hovered)
+        background = background.brighter(0.10f);
+    if (pressed)
+        background = background.darker(0.10f);
+
+    g.setColour(background);
+    g.fillRoundedRectangle(bounds, 6.0f);
+    g.setColour(hovered ? theme.accent.withAlpha(0.75f) : theme.controlTrack);
+    g.drawRoundedRectangle(bounds.reduced(0.5f), 6.0f, 1.0f);
+
+    g.setColour(theme.primaryText);
+    g.setFont(juce::FontOptions(10.0f, juce::Font::bold));
+    g.drawText(labelText, bounds.reduced(4.0f, 0.0f), juce::Justification::centred, false);
+}
+
+void DragExportButton::mouseEnter(const juce::MouseEvent&)
+{
+    hovered = true;
+    repaint();
+}
+
+void DragExportButton::mouseExit(const juce::MouseEvent&)
+{
+    hovered = false;
+    repaint();
+}
+
+void DragExportButton::mouseDown(const juce::MouseEvent&)
+{
+    dragStarted = false;
+    pressed = true;
+    repaint();
+}
+
+void DragExportButton::mouseDrag(const juce::MouseEvent& event)
+{
+    if (dragStarted || event.getDistanceFromDragStart() < 4)
+        return;
+
+    dragStarted = true;
+    pressed = false;
+    repaint();
+
+    if (onRequestDragFile)
+    {
+        const auto file = onRequestDragFile();
+        if (file.existsAsFile())
+            juce::DragAndDropContainer::performExternalDragDropOfFiles({ file.getFullPathName() }, false);
+    }
+}
+
+void DragExportButton::mouseUp(const juce::MouseEvent&)
+{
+    pressed = false;
+    dragStarted = false;
+    repaint();
+}
+
+OutputMeterComponent::OutputMeterComponent() : theme(availableThemes().front()) {}
+
+void OutputMeterComponent::updateLevels(float peakL, float peakR)
+{
+    const auto nextL = peakL > displayL ? juce::jmin(2.0f, peakL) : (displayL * 0.85f < 0.002f ? 0.0f : displayL * 0.85f);
+    const auto nextR = peakR > displayR ? juce::jmin(2.0f, peakR) : (displayR * 0.85f < 0.002f ? 0.0f : displayR * 0.85f);
+    const int nextClip = (peakL > 1.0f || peakR > 1.0f) ? 60 : juce::jmax(0, clipFrames - 1);
+
+    const bool changed = std::abs(nextL - displayL) > 0.003f
+        || std::abs(nextR - displayR) > 0.003f
+        || (nextL == 0.0f && displayL != 0.0f)
+        || (nextR == 0.0f && displayR != 0.0f)
+        || (nextClip > 0) != (clipFrames > 0);
+
+    displayL = nextL;
+    displayR = nextR;
+    clipFrames = nextClip;
+
+    if (changed)
+        repaint();
+}
+
+void OutputMeterComponent::paint(juce::Graphics& g)
+{
+    const auto bounds = getLocalBounds().toFloat();
+    g.setColour(theme.waveformBackground);
+    g.fillRoundedRectangle(bounds, 5.0f);
+    g.setColour(theme.controlTrack.withAlpha(0.75f));
+    g.drawRoundedRectangle(bounds.reduced(0.5f), 5.0f, 1.0f);
+
+    auto inner = bounds.reduced(4.0f, 5.0f);
+    const auto clipWidth = 6.0f;
+    auto clipBox = inner.removeFromRight(clipWidth);
+    inner.removeFromRight(3.0f);
+
+    g.setColour(clipFrames > 0 ? theme.fade : theme.controlTrack.withAlpha(0.5f));
+    g.fillRoundedRectangle(clipBox, 2.0f);
+
+    const auto drawChannel = [&](juce::Rectangle<float> bar, float level)
+    {
+        g.setColour(theme.controlTrack.withAlpha(0.45f));
+        g.fillRoundedRectangle(bar, 2.0f);
+
+        const float norm = juce::jlimit(0.0f, 1.0f, level);
+        if (norm > 0.002f)
+        {
+            const auto filled = bar.withWidth(bar.getWidth() * norm);
+            g.setColour(level > 1.0f ? theme.fade : (level > 0.85f ? theme.accent.brighter(0.2f) : theme.accent));
+            g.fillRoundedRectangle(filled, 2.0f);
+        }
+    };
+
+    const float gap = 3.0f;
+    const float barHeight = (inner.getHeight() - gap) * 0.5f;
+    drawChannel(inner.removeFromTop(barHeight), displayL);
+    inner.removeFromTop(gap);
+    drawChannel(inner, displayR);
 }

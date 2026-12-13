@@ -8,6 +8,7 @@ class DisplaySlider : public juce::Slider
 {
 public:
     void setDisplayScale(double newScale) { displayScale = newScale; }
+    void setPanDisplay(bool enabled) { panDisplay = enabled; }
     void setShiftFineSteps(double coarse, double fine) { coarseStep = coarse; fineStep = fine; }
     void setAdaptiveDecimalDisplay(bool enabled) { adaptiveDecimalDisplay = enabled; }
     juce::String getTextFromValue(double value) override;
@@ -22,6 +23,7 @@ private:
     double coarseStep = 0.0, fineStep = 0.0;
     bool fineStepActive = false;
     bool adaptiveDecimalDisplay = false;
+    bool panDisplay = false;
 };
 
 class DiceButton : public juce::Button
@@ -96,5 +98,63 @@ public:
         g.strokePath(folder, juce::PathStrokeType(1.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
     }
 private:
+    DicerTheme theme;
+};
+
+class TriggerButton : public juce::Component, public juce::SettableTooltipClient
+{
+public:
+    TriggerButton();
+    void setTheme(const DicerTheme& newTheme) { theme = newTheme; repaint(); }
+    void paint(juce::Graphics&) override;
+    void mouseEnter(const juce::MouseEvent&) override;
+    void mouseExit(const juce::MouseEvent&) override;
+    void mouseDown(const juce::MouseEvent&) override;
+    void mouseUp(const juce::MouseEvent&) override;
+
+    std::function<void()> onNoteOn;
+    std::function<void()> onNoteOff;
+
+private:
+    bool hovered = false;
+    bool pressed = false;
+    DicerTheme theme;
+};
+
+class DragExportButton : public juce::Component, public juce::SettableTooltipClient
+{
+public:
+    DragExportButton();
+    void setTheme(const DicerTheme& newTheme) { theme = newTheme; repaint(); }
+    void setLabelText(const juce::String& text) { labelText = text; repaint(); }
+    void paint(juce::Graphics&) override;
+    void mouseEnter(const juce::MouseEvent&) override;
+    void mouseExit(const juce::MouseEvent&) override;
+    void mouseDown(const juce::MouseEvent&) override;
+    void mouseDrag(const juce::MouseEvent&) override;
+    void mouseUp(const juce::MouseEvent&) override;
+
+    std::function<juce::File()> onRequestDragFile;
+
+private:
+    juce::String labelText { "DRAG WAV" };
+    bool hovered = false;
+    bool pressed = false;
+    bool dragStarted = false;
+    DicerTheme theme;
+};
+
+class OutputMeterComponent : public juce::Component, public juce::SettableTooltipClient
+{
+public:
+    OutputMeterComponent();
+    void setTheme(const DicerTheme& newTheme) { theme = newTheme; repaint(); }
+    void updateLevels(float peakL, float peakR);
+    void paint(juce::Graphics&) override;
+
+private:
+    float displayL = 0.0f;
+    float displayR = 0.0f;
+    int clipFrames = 0;
     DicerTheme theme;
 };

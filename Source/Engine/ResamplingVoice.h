@@ -7,10 +7,11 @@ class ResamplingVoice
 public:
     static constexpr int numTaps = 16;
     static constexpr int tableResolution = 1024;
+    static constexpr int numCutoffBands = 5;
 
     static void initialiseTables();
 
-    void prepare(double sourceRate, double outputRate, double pitchSemitones) noexcept;
+    void prepare(double sourceRate, double outputRate, double pitchSemitones, bool reverse = false) noexcept;
     void reset(double sourcePosition) noexcept;
     void setPosition(double sourcePosition) noexcept;
     void advance() noexcept;
@@ -23,4 +24,5 @@ public:
 private:
     double stepSize = 1.0;
     double currentPosition = 0.0;
+    int tableIndex = 0;
 };

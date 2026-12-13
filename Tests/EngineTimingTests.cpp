@@ -110,6 +110,11 @@ public:
         testVariableAndZeroBlocks();
         testBurstBlockInvariant();
         testBurstAttackPositions();
+        testDisableMinFadePreservesTransients();
+        testReversePlayback();
+        testSlotPan();
+        testMasterSoftClip();
+        testVoiceStealingIsClickFree();
     }
 
 private:
@@ -337,6 +342,139 @@ private:
         const auto repeats = static_cast<double>(largeCount) - 1.0;
         const auto expectedRepeats = std::floor(60.0 * 7.3);
         expect(std::abs(repeats - expectedRepeats) <= 1.0);
+    }
+
+    void testDisableMinFadePreservesTransients()
+    {
+        beginTest("Disable min fade bypasses fade-in and fade-out at sample 0 and end");
+
+        DicerEngine engine;
+        prepareWithOneSecondSample(engine, 128);
+
+        auto parameters = makeParameters();
+        parameters.slots[0].startFadeLengthMs = 20.0f;
+        parameters.slots[0].fadeLengthMs = 20.0f;
+        parameters.global.disableMinFade = true;
+
+        juce::AudioBuffer<float> buffer(2, 128);
+        juce::MidiBuffer midi;
+        midi.addEvent(juce::MidiMessage::noteOn(1, 60, 1.0f), 0);
+        engine.process(buffer, midi, parameters);
+
+        expect(std::abs(buffer.getSample(0, 0) - 0.5f) < 1.0e-4f);
+        expect(std::abs(buffer.getSample(0, 64) - 0.5f) < 1.0e-4f);
+    }
+
+    void testReversePlayback()
+    {
+        beginTest("Reverse plays the selected region backwards");
+
+        DicerEngine engine;
+        engine.prepare({ testSampleRate, 128, 2 });
+
+        juce::AudioBuffer<float> ramp(1, 200);
+        for (int i = 0; i < 200; ++i)
+            ramp.setSample(0, i, static_cast<float>(i) / 200.0f);
+        engine.setSample(0, ramp, testSampleRate);
+
+        auto parameters = makeParameters();
+        parameters.global.disableMinFade = true;
+        parameters.slots[0].reverse = true;
+
+        juce::AudioBuffer<float> output(2, 128);
+        juce::MidiBuffer midi;
+        midi.addEvent(juce::MidiMessage::noteOn(1, 60, 1.0f), 0);
+        engine.process(output, midi, parameters);
+
+        expect(output.getSample(0, 0) > 0.9f);
+        expect(output.getSample(0, 10) > output.getSample(0, 50));
+        expect(output.getSample(0, 50) > output.getSample(0, 100));
+    }
+
+    void testSlotPan()
+    {
+        beginTest("Slot pan attenuates the opposite channel");
+
+        DicerEngine engine;
+        prepareWithOneSecondSample(engine, 128);
+
+        auto parameters = makeParameters();
+        parameters.global.disableMinFade = true;
+        parameters.slots[0].pan = -1.0f;
+
+        {
+            juce::AudioBuffer<float> output(2, 128);
+            juce::MidiBuffer midi;
+            midi.addEvent(juce::MidiMessage::noteOn(1, 60, 1.0f), 0);
+            engine.process(output, midi, parameters);
+
+            expect(output.getMagnitude(0, 0, 128) > 0.45f);
+            expect(output.getMagnitude(1, 0, 128) < 1.0e-4f);
+        }
+
+        parameters.slots[0].pan = 1.0f;
+        engine.stopAllVoices();
+        {
+            juce::AudioBuffer<float> output(2, 128);
+            juce::MidiBuffer midi;
+            midi.addEvent(juce::MidiMessage::noteOn(1, 60, 1.0f), 0);
+            engine.process(output, midi, parameters);
+
+            expect(output.getMagnitude(0, 0, 128) < 1.0e-4f);
+            expect(output.getMagnitude(1, 0, 128) > 0.45f);
+        }
+    }
+
+    void testMasterSoftClip()
+    {
+        beginTest("Master soft clipper tames peaks over threshold while keeping moderate levels linear");
+
+        DicerEngine engine;
+        engine.prepare({ testSampleRate, 128, 2 });
+
+        auto parameters = makeParameters();
+        parameters.global.disableMinFade = true;
+        parameters.global.masterSoftClip = true;
+
+        engine.setSample(0, makeConstantSample(4800, 0.5f), testSampleRate);
+        {
+            juce::AudioBuffer<float> output(2, 128);
+            juce::MidiBuffer midi;
+            midi.addEvent(juce::MidiMessage::noteOn(1, 60, 1.0f), 0);
+            engine.process(output, midi, parameters);
+            expect(std::abs(output.getSample(0, 10) - 0.5f) < 1.0e-4f);
+        }
+
+        engine.stopAllVoices();
+        engine.setSample(0, makeConstantSample(4800, 2.5f), testSampleRate);
+        {
+            juce::AudioBuffer<float> output(2, 128);
+            juce::MidiBuffer midi;
+            midi.addEvent(juce::MidiMessage::noteOn(1, 60, 1.0f), 0);
+            engine.process(output, midi, parameters);
+            expect(output.getMagnitude(0, 0, 128) < 1.0f);
+        }
+    }
+
+    void testVoiceStealingIsClickFree()
+    {
+        beginTest("Stealing a voice retires it smoothly instead of cutting abruptly");
+
+        DicerEngine engine;
+        prepareWithOneSecondSample(engine, 512);
+
+        auto parameters = makeParameters();
+        parameters.global.voices = 1;
+        parameters.global.disableMinFade = true;
+
+        juce::AudioBuffer<float> output(2, 512);
+        juce::MidiBuffer midi;
+        midi.addEvent(juce::MidiMessage::noteOn(1, 60, 1.0f), 0);
+        midi.addEvent(juce::MidiMessage::noteOn(1, 62, 1.0f), 100);
+        engine.process(output, midi, parameters);
+
+        // During the 5 ms retirement overlap right after sample 100, output stays smooth and non-zero.
+        expect(output.getSample(0, 105) > 0.5f);
     }
 };
 

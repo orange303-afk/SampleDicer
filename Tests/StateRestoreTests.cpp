@@ -96,6 +96,7 @@ public:
         testClearSupersedesPendingLoad();
         testMissingRestoreSupersedesPendingLoad();
         testCorruptRestoredFileBecomesMissing();
+        testNewParametersAndHistoryUndoRedo();
     }
 
 private:
@@ -386,6 +387,60 @@ private:
         expect(pumpUntil([&] { return processor.sampleFile(0) == file; }));
 
         expectEquals(processor.lastFolder().getFullPathName(), before);
+    }
+
+    void testNewParametersAndHistoryUndoRedo()
+    {
+        beginTest("New parameters round-trip and multi-step dice history supports back and forward");
+
+        juce::TemporaryFile directory;
+        const auto folder = directory.getFile();
+        folder.createDirectory();
+        const auto f1 = createTestWav(folder, "one.wav", 0.4f);
+        const auto f2 = createTestWav(folder, "two.wav", 0.5f);
+
+        SampleDicerAudioProcessor first;
+        first.state.getParameter("global.disableMinFade")->setValueNotifyingHost(1.0f);
+        first.state.getParameter("global.softClip")->setValueNotifyingHost(1.0f);
+        first.state.getParameter("slot1.pan")->setValueNotifyingHost(0.25f);
+        first.state.getParameter("slot1.reverse")->setValueNotifyingHost(1.0f);
+        first.loadSample(0, f1);
+        expect(pumpUntil([&] { return first.sampleFile(0) == f1; }));
+
+        juce::MemoryBlock saved;
+        first.getStateInformation(saved);
+
+        SampleDicerAudioProcessor second;
+        second.setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
+        expect(pumpUntil([&] { return second.sampleFile(0) == f1; }));
+        expect(second.state.getRawParameterValue("global.disableMinFade")->load() > 0.5f);
+        expect(second.state.getRawParameterValue("global.softClip")->load() > 0.5f);
+        expect(std::abs(second.state.getRawParameterValue("slot1.pan")->load() - (-0.5f)) < 1.0e-4f);
+        expect(second.state.getRawParameterValue("slot1.reverse")->load() > 0.5f);
+
+        juce::ignoreUnused(f2);
+        second.state.getParameter("random.volume")->setValueNotifyingHost(1.0f);
+        const auto initialGain = second.state.getRawParameterValue("slot1.gain")->load();
+        expect(! second.canGoBack());
+        expect(! second.canGoForward());
+
+        second.dice(false, true);
+        const auto afterDice1 = second.state.getRawParameterValue("slot1.gain")->load();
+        second.dice(false, true);
+        const auto afterDice2 = second.state.getRawParameterValue("slot1.gain")->load();
+
+        expect(second.canGoBack());
+        second.back();
+        expect(std::abs(second.state.getRawParameterValue("slot1.gain")->load() - afterDice1) < 1.0e-3f);
+        expect(second.canGoForward());
+        second.back();
+        expect(std::abs(second.state.getRawParameterValue("slot1.gain")->load() - initialGain) < 1.0e-3f);
+        expect(! second.canGoBack());
+
+        second.forward();
+        expect(std::abs(second.state.getRawParameterValue("slot1.gain")->load() - afterDice1) < 1.0e-3f);
+        second.forward();
+        expect(std::abs(second.state.getRawParameterValue("slot1.gain")->load() - afterDice2) < 1.0e-3f);
     }
 };
 

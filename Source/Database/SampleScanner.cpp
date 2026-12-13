@@ -10,14 +10,14 @@ SampleScanner& SampleScanner::getInstance()
 }
 
 SampleScanner::SampleScanner()
-    : juce::Thread("LoopDicerSampleScanner"),
+    : juce::Thread("SampleDicerSampleScanner"),
       database(SampleDatabase::getInstance())
 {
     startThread(juce::Thread::Priority::normal);
 }
 
 SampleScanner::SampleScanner(SampleDatabase& databaseToUse)
-    : juce::Thread("LoopDicerSampleScanner"),
+    : juce::Thread("SampleDicerSampleScanner"),
       database(databaseToUse)
 {
     startThread(juce::Thread::Priority::normal);
@@ -180,7 +180,7 @@ void SampleScanner::run()
             juce::Array<juce::File> audioFiles;
 
             curDir.findChildFiles(subDirs, juce::File::findDirectories, false);
-            curDir.findChildFiles(audioFiles, juce::File::findFiles, false, "*.wav;*.aif;*.aiff;*.mp3;*.flac;*.ogg");
+            curDir.findChildFiles(audioFiles, juce::File::findFiles, false, SampleDatabase::supportedAudioWildcard());
 
             const auto parentPath = curDir.getParentDirectory().getFullPathName();
 

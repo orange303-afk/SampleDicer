@@ -270,6 +270,13 @@ static juce::String escapeLikeLiteral(const juce::String& value)
     return escaped;
 }
 
+static bool isPathPrefix(const juce::String& fullPath, const juce::String& rootPath)
+{
+    return fullPath == rootPath
+        || fullPath.startsWith(rootPath + "/")
+        || fullPath.startsWith(rootPath + "\\");
+}
+
 bool SampleDatabase::hasFolder(const juce::File& folder)
 {
     const juce::ScopedLock sl(lock);
@@ -305,7 +312,7 @@ bool SampleDatabase::isFolderInsideConnectedRoot(const juce::File& folder)
     for (const auto& r : roots)
     {
         const auto rPath = cleanFolderPath(r.path);
-        if (fullPath == rPath || fullPath.startsWith(rPath + "/"))
+        if (isPathPrefix(fullPath, rPath))
             return true;
     }
     return false;
@@ -318,7 +325,7 @@ int SampleDatabase::findRootIdForFolder(const juce::File& folder)
     for (const auto& r : roots)
     {
         const auto rPath = cleanFolderPath(r.path);
-        if (fullPath == rPath || fullPath.startsWith(rPath + "/"))
+        if (isPathPrefix(fullPath, rPath))
             return r.id;
     }
     return -1;
@@ -393,14 +400,17 @@ std::vector<FileRecord> SampleDatabase::getAllFilesInFolderRecursiveRecords(cons
         return results;
 
     const auto cleanP = cleanFolderPath(folderPath);
-    const auto subPattern = escapeLikeLiteral(cleanP) + "/%";
+    const auto escapedP = escapeLikeLiteral(cleanP);
+    const auto subPatternSlash = escapedP + "/%";
+    const auto subPatternBackslash = escapedP + "\\\\%";
 
     sqlite3_stmt* stmt = nullptr;
-    const char* sql = "SELECT id, root_id, folder_path, file_path, name, ext, size, mod_time FROM files WHERE folder_path = ? OR folder_path LIKE ? ESCAPE '\\' ORDER BY name COLLATE NOCASE;";
+    const char* sql = "SELECT id, root_id, folder_path, file_path, name, ext, size, mod_time FROM files WHERE folder_path = ? OR folder_path LIKE ? ESCAPE '\\' OR folder_path LIKE ? ESCAPE '\\' ORDER BY name COLLATE NOCASE;";
     if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) == SQLITE_OK)
     {
         sqlite3_bind_text(stmt, 1, cleanP.toUTF8(), -1, SQLITE_TRANSIENT);
-        sqlite3_bind_text(stmt, 2, subPattern.toUTF8(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 2, subPatternSlash.toUTF8(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 3, subPatternBackslash.toUTF8(), -1, SQLITE_TRANSIENT);
         while (sqlite3_step(stmt) == SQLITE_ROW)
         {
             FileRecord rec;
@@ -427,14 +437,17 @@ juce::Array<juce::File> SampleDatabase::getAllFilesInFolderRecursive(const juce:
         return results;
 
     const auto cleanP = cleanFolderPath(folder.getFullPathName());
-    const auto subPattern = escapeLikeLiteral(cleanP) + "/%";
+    const auto escapedP = escapeLikeLiteral(cleanP);
+    const auto subPatternSlash = escapedP + "/%";
+    const auto subPatternBackslash = escapedP + "\\\\%";
 
     sqlite3_stmt* stmt = nullptr;
-    const char* sql = "SELECT file_path FROM files WHERE folder_path = ? OR folder_path LIKE ? ESCAPE '\\' ORDER BY name COLLATE NOCASE;";
+    const char* sql = "SELECT file_path FROM files WHERE folder_path = ? OR folder_path LIKE ? ESCAPE '\\' OR folder_path LIKE ? ESCAPE '\\' ORDER BY name COLLATE NOCASE;";
     if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) == SQLITE_OK)
     {
         sqlite3_bind_text(stmt, 1, cleanP.toUTF8(), -1, SQLITE_TRANSIENT);
-        sqlite3_bind_text(stmt, 2, subPattern.toUTF8(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 2, subPatternSlash.toUTF8(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 3, subPatternBackslash.toUTF8(), -1, SQLITE_TRANSIENT);
         while (sqlite3_step(stmt) == SQLITE_ROW)
         {
             juce::String fp = juce::String::fromUTF8(reinterpret_cast<const char*>(sqlite3_column_text(stmt, 0)));

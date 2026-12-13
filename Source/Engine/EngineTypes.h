@@ -12,6 +12,7 @@ struct EngineConfig
 struct SlotParameters
 {
     float gainDb = 0.0f;
+    float pan = 0.0f;
     float pitch = 0.0f;
     float start = 0.0f;
     float shift = 0.0f;
@@ -23,6 +24,7 @@ struct SlotParameters
     bool locked = false;
     bool mute = false;
     bool solo = false;
+    bool reverse = false;
 };
 
 struct GlobalParameters
@@ -34,6 +36,8 @@ struct GlobalParameters
     bool keytrack = false;
     bool roundRobin = false;
     bool glitchMode = false;
+    bool disableMinFade = false;
+    bool masterSoftClip = false;
     float masterGainDb = 0.0f;
     float masterAttackMs = 0.0f;
     float masterDecayMs = 0.0f;

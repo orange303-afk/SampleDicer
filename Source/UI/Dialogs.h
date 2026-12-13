@@ -72,15 +72,22 @@ private:
 class OptionsPanel : public juce::Component
 {
 public:
-    OptionsPanel(juce::AudioProcessorValueTreeState& state, int initialScale, int initialTheme, bool showExportOptions,
+    OptionsPanel(juce::AudioProcessorValueTreeState& state,
+                 int initialScale,
+                 int initialTheme,
+                 bool initialDiceSubfolders,
                  std::function<void(int)> scaleCallback,
                  std::function<void(int)> themeCallback,
-                 std::function<void(bool)> glitchCallback)
+                 std::function<void(bool)> glitchCallback,
+                 std::function<void(bool)> disableFadesCallback,
+                 std::function<void(bool)> diceSubfoldersCallback)
         : scaleIndex(juce::jlimit(0, static_cast<int>(scalePresets.size()) - 1, initialScale)),
           themeIndex(juce::jlimit(0, static_cast<int>(availableThemes().size()) - 1, initialTheme)),
-          standaloneOptions(showExportOptions),
-          onScaleChanged(std::move(scaleCallback)), onThemeChanged(std::move(themeCallback)),
-          onGlitchChanged(std::move(glitchCallback))
+          onScaleChanged(std::move(scaleCallback)),
+          onThemeChanged(std::move(themeCallback)),
+          onGlitchChanged(std::move(glitchCallback)),
+          onDisableFadesChanged(std::move(disableFadesCallback)),
+          onDiceSubfoldersChanged(std::move(diceSubfoldersCallback))
     {
         heading.setText("OPTIONS", juce::dontSendNotification);
         heading.setFont(juce::FontOptions(15.0f, juce::Font::bold));
@@ -100,59 +107,82 @@ public:
         scaleUp.onClick = [this] { changeScale(1); };
         themeDown.onClick = [this] { changeTheme(-1); };
         themeUp.onClick = [this] { changeTheme(1); };
+
         glitch.setButtonText("GLITCH MODE");
         glitch.setTooltip("Wild per-note visuals and realtime-safe delay, stutter and crackle processing");
         glitch.onClick = [this] { if (onGlitchChanged) onGlitchChanged(glitch.getToggleState()); };
         glitchLink = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
             state, "global.glitchMode", glitch);
-        const std::array<juce::Component*, 10> components {
+
+        disableFades.setButtonText("DISABLE FADE-IN / FADE-OUT (0 MS)");
+        disableFades.setTooltip("Hard-bypass slot fade-in and fade-out across all 4 slots to preserve transients");
+        disableFades.onClick = [this]
+        {
+            if (onDisableFadesChanged)
+                onDisableFadesChanged(disableFades.getToggleState());
+        };
+        disableFadesLink = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
+            state, "global.disableMinFade", disableFades);
+
+        softClip.setButtonText("MASTER SOFT CLIPPER");
+        softClip.setTooltip("Apply transparent soft clipping on the master output to prevent harsh > 0 dBFS peaks");
+        softClipLink = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
+            state, "global.softClip", softClip);
+
+        diceSubfolders.setButtonText("DICE SEARCH SUBFOLDERS");
+        diceSubfolders.setTooltip("Include nested subfolders when randomizing samples with DICE");
+        diceSubfolders.setToggleState(initialDiceSubfolders, juce::dontSendNotification);
+        diceSubfolders.onClick = [this]
+        {
+            if (onDiceSubfoldersChanged)
+                onDiceSubfoldersChanged(diceSubfolders.getToggleState());
+        };
+
+        exportTitle.setText("QUICK EXPORT", juce::dontSendNotification);
+        exportTitle.setFont(juce::FontOptions(10.5f, juce::Font::bold));
+        exportTitle.setJustificationType(juce::Justification::centredLeft);
+        formatTitle.setText("FORMAT", juce::dontSendNotification);
+        templateTitle.setText("NAME", juce::dontSendNotification);
+        for (auto* label : { &formatTitle, &templateTitle })
+        {
+            label->setFont(juce::FontOptions(9.5f, juce::Font::bold));
+            label->setJustificationType(juce::Justification::centredLeft);
+        }
+        folderButton.setButtonText("CHANGE FOLDER...");
+        folderButton.onClick = [this] { chooseExportFolder(); };
+        folderValue.setJustificationType(juce::Justification::centredLeft);
+        folderValue.setFont(juce::FontOptions(10.5f));
+        format.addItem("WAV", 1);
+        format.addItem("AIF", 2);
+        format.setSelectedId(readExportFormat() == "aif" ? 2 : 1, juce::dontSendNotification);
+        format.onChange = [this]
+        {
+            juce::PropertiesFile settings(updateSettingsOptions());
+            settings.setValue("exportFormat", format.getSelectedId() == 2 ? "aif" : "wav");
+            settings.saveIfNeeded();
+        };
+        nameTemplate.setText(readNameTemplate(), false);
+        nameTemplate.setTextToShowWhenEmpty("<name>_<number>", availableThemes()[static_cast<size_t>(themeIndex)].mutedText);
+        nameTemplate.setTooltip("Tokens: <name> is the first loaded sample name, <number> is the export counter");
+        nameTemplate.onTextChange = [this]
+        {
+            juce::PropertiesFile settings(updateSettingsOptions());
+            settings.setValue("exportNameTemplate", nameTemplate.getText());
+            settings.saveIfNeeded();
+        };
+
+        const std::array<juce::Component*, 20> components {
             &heading, &scaleTitle, &scaleValue, &themeTitle, &themeValue,
-            &scaleDown, &scaleUp, &themeDown, &themeUp, &glitch
+            &scaleDown, &scaleUp, &themeDown, &themeUp,
+            &glitch, &disableFades, &softClip, &diceSubfolders,
+            &exportTitle, &folderButton, &folderValue, &formatTitle, &format, &templateTitle, &nameTemplate
         };
         for (auto* component : components)
             addAndMakeVisible(component);
-        if (standaloneOptions)
-        {
-            exportTitle.setText("QUICK EXPORT", juce::dontSendNotification);
-            exportTitle.setFont(juce::FontOptions(10.5f, juce::Font::bold));
-            exportTitle.setJustificationType(juce::Justification::centredLeft);
-            formatTitle.setText("FORMAT", juce::dontSendNotification);
-            templateTitle.setText("NAME", juce::dontSendNotification);
-            for (auto* label : { &formatTitle, &templateTitle })
-            {
-                label->setFont(juce::FontOptions(9.5f, juce::Font::bold));
-                label->setJustificationType(juce::Justification::centredLeft);
-            }
-            folderButton.setButtonText("CHANGE FOLDER...");
-            folderButton.onClick = [this] { chooseExportFolder(); };
-            folderValue.setJustificationType(juce::Justification::centredLeft);
-            folderValue.setFont(juce::FontOptions(10.5f));
-            format.addItem("WAV", 1); format.addItem("AIF", 2);
-            format.setSelectedId(readExportFormat()=="aif"?2:1, juce::dontSendNotification);
-            format.onChange = [this]
-            {
-                juce::PropertiesFile settings(updateSettingsOptions());
-                settings.setValue("exportFormat", format.getSelectedId()==2?"aif":"wav");
-                settings.saveIfNeeded();
-            };
-            nameTemplate.setText(readNameTemplate(), false);
-            nameTemplate.setTextToShowWhenEmpty("<name>_<number>", availableThemes()[static_cast<size_t>(themeIndex)].mutedText);
-            nameTemplate.setTooltip("Tokens: <name> is the first loaded sample name, <number> is the export counter");
-            nameTemplate.onTextChange = [this]
-            {
-                juce::PropertiesFile settings(updateSettingsOptions());
-                settings.setValue("exportNameTemplate", nameTemplate.getText());
-                settings.saveIfNeeded();
-            };
-            const std::array<juce::Component*, 7> exportComponents {
-                &exportTitle, &folderButton, &folderValue, &formatTitle, &format, &templateTitle, &nameTemplate
-            };
-            for (auto* component : exportComponents)
-                addAndMakeVisible(component);
-            refreshFolderLabel();
-        }
+
+        refreshFolderLabel();
         refresh();
-        setSize(standaloneOptions ? 410 : 350, standaloneOptions ? 376 : 218);
+        setSize(420, 412);
     }
 
     void paint(juce::Graphics& g) override
@@ -167,26 +197,29 @@ public:
         auto area = getLocalBounds().reduced(16);
         heading.setBounds(area.removeFromTop(25));
         area.removeFromTop(8);
-        layoutRow(area.removeFromTop(42), scaleTitle, scaleDown, scaleValue, scaleUp);
-        area.removeFromTop(7);
-        layoutRow(area.removeFromTop(42), themeTitle, themeDown, themeValue, themeUp);
+        layoutRow(area.removeFromTop(40), scaleTitle, scaleDown, scaleValue, scaleUp);
+        area.removeFromTop(6);
+        layoutRow(area.removeFromTop(40), themeTitle, themeDown, themeValue, themeUp);
         area.removeFromTop(8);
-        glitch.setBounds(area.removeFromTop(35).reduced(8, 2));
-        if (standaloneOptions)
-        {
-            area.removeFromTop(12);
-            exportTitle.setBounds(area.removeFromTop(20));
-            auto folderRow = area.removeFromTop(34);
-            folderButton.setBounds(folderRow.removeFromLeft(132).reduced(2));
-            folderValue.setBounds(folderRow.reduced(6, 0));
-            area.removeFromTop(6);
-            auto exportRow = area.removeFromTop(34);
-            formatTitle.setBounds(exportRow.removeFromLeft(52));
-            format.setBounds(exportRow.removeFromLeft(76).reduced(2));
-            exportRow.removeFromLeft(6);
-            templateTitle.setBounds(exportRow.removeFromLeft(46));
-            nameTemplate.setBounds(exportRow.reduced(2));
-        }
+        glitch.setBounds(area.removeFromTop(28).reduced(4, 1));
+        area.removeFromTop(4);
+        disableFades.setBounds(area.removeFromTop(28).reduced(4, 1));
+        area.removeFromTop(4);
+        softClip.setBounds(area.removeFromTop(28).reduced(4, 1));
+        area.removeFromTop(4);
+        diceSubfolders.setBounds(area.removeFromTop(28).reduced(4, 1));
+        area.removeFromTop(10);
+        exportTitle.setBounds(area.removeFromTop(20));
+        auto folderRow = area.removeFromTop(34);
+        folderButton.setBounds(folderRow.removeFromLeft(132).reduced(2));
+        folderValue.setBounds(folderRow.reduced(6, 0));
+        area.removeFromTop(6);
+        auto exportRow = area.removeFromTop(34);
+        formatTitle.setBounds(exportRow.removeFromLeft(52));
+        format.setBounds(exportRow.removeFromLeft(76).reduced(2));
+        exportRow.removeFromLeft(6);
+        templateTitle.setBounds(exportRow.removeFromLeft(46));
+        nameTemplate.setBounds(exportRow.reduced(2));
     }
 
 private:
@@ -230,9 +263,12 @@ private:
             button->setColour(juce::TextButton::buttonColourId, theme.button);
             button->setColour(juce::TextButton::textColourOffId, theme.primaryText);
         }
-        glitch.setColour(juce::ToggleButton::textColourId, theme.primaryText);
-        glitch.setColour(juce::ToggleButton::tickColourId, theme.accent);
-        glitch.setColour(juce::ToggleButton::tickDisabledColourId, theme.controlTrack);
+        for (auto* toggle : { &glitch, &disableFades, &softClip, &diceSubfolders })
+        {
+            toggle->setColour(juce::ToggleButton::textColourId, theme.primaryText);
+            toggle->setColour(juce::ToggleButton::tickColourId, theme.accent);
+            toggle->setColour(juce::ToggleButton::tickDisabledColourId, theme.controlTrack);
+        }
         exportTitle.setColour(juce::Label::textColourId, theme.mutedText);
         formatTitle.setColour(juce::Label::textColourId, theme.mutedText);
         templateTitle.setColour(juce::Label::textColourId, theme.mutedText);
@@ -293,14 +329,15 @@ private:
     DicerTheme theme;
     juce::Label heading, scaleTitle, scaleValue, themeTitle, themeValue;
     juce::TextButton scaleDown, scaleUp, themeDown, themeUp;
-    juce::ToggleButton glitch;
-    bool standaloneOptions = false;
+    juce::ToggleButton glitch, disableFades, softClip, diceSubfolders;
     juce::Label exportTitle, folderValue, formatTitle, templateTitle;
     juce::TextButton folderButton;
     juce::ComboBox format;
     juce::TextEditor nameTemplate;
     std::unique_ptr<juce::FileChooser> folderChooser;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> glitchLink;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> disableFadesLink;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> softClipLink;
     std::function<void(int)> onScaleChanged, onThemeChanged;
-    std::function<void(bool)> onGlitchChanged;
+    std::function<void(bool)> onGlitchChanged, onDisableFadesChanged, onDiceSubfoldersChanged;
 };

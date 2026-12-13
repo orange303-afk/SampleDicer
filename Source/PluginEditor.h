@@ -41,7 +41,10 @@ private:
     juce::Component content;
     std::array<std::unique_ptr<SlotView>, 4> slots;
     DiceButton dice;
-    juce::TextButton back { "<< BACK" }, samples { "SAMPLES" }, params { "PARAMS" };
+    juce::TextButton back { "<<" }, forward { ">>" }, samples { "SAMPLES" }, params { "PARAMS" };
+    TriggerButton triggerButton;
+    OutputMeterComponent outputMeter;
+    DragExportButton dragExportButton;
     juce::HyperlinkButton options { "Options", juce::URL() };
     juce::HyperlinkButton about { "About", juce::URL() };
     juce::TextButton quickExportButton { "QUICK EXPORT" };
