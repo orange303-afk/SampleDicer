@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.7.0 — 2026-12-13
+
+- Optional `DISABLE FADE-IN / FADE-OUT (0 MS)` setting in Options to hard-bypass slot fades and preserve full sample transients
+- Per-slot `PAN` (`L100..C..R100`) and `REV` (reverse playback) controls
+- Master stereo peak meter with clip indicator and optional `MASTER SOFT CLIPPER`
+- `DRAG WAV` directly to DAW and `QUICK EXPORT` enabled in VST3/AU as well as Standalone
+- In-plugin `Trigger` button (`Spacebar` shortcut) for instant auditioning
+- Multi-step `<<` / `>>` DICE history (up to 32 steps) and optional `DICE SEARCH SUBFOLDERS`
+- Temporary fade duration/curve readout badge while adjusting fades with mouse wheel
+- DSP and performance improvements: band-limited multi-cutoff Lanczos resampling for pitch-up anti-aliasing, click-free voice stealing, smoothed Master Volume, fast fade math skipping `pow()` outside fade regions, heap-allocated lazy-cleared Glitch buffers, and dirty-tracked UI repaints
+- Bug fixes: Windows backslash path handling in SQLite sample database queries, safe async file chooser pointers in the sample browser, null-data guard in voice rendering, consistent `.ogg` support, and macOS Universal `.pkg` installer post-install quarantine removal
+
 ## 1.6.1 — 2026-12-05
 
 - MIDI notes and Burst repeats now render at their exact sample positions instead of block boundaries

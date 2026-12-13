@@ -42,6 +42,9 @@ fi
 mkdir -p "$OUTPUT_DIR"
 
 echo "Creating zip archives for AU, VST3, Standalone..."
+rm -f "$OUTPUT_DIR/Sample-Dicer-$VERSION-macOS-Universal-AU.zip" \
+      "$OUTPUT_DIR/Sample-Dicer-$VERSION-macOS-Universal-VST3.zip" \
+      "$OUTPUT_DIR/Sample-Dicer-$VERSION-macOS-Universal-Standalone.zip"
 cd "$BUILD_DIR/AU" && zip -r -q "$OUTPUT_DIR/Sample-Dicer-$VERSION-macOS-Universal-AU.zip" "Sample Dicer.component"
 cd "$BUILD_DIR/VST3" && zip -r -q "$OUTPUT_DIR/Sample-Dicer-$VERSION-macOS-Universal-VST3.zip" "Sample Dicer.vst3"
 if [ -d "$APP_SRC" ]; then

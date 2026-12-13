@@ -6,6 +6,9 @@ on:
     tags:
       - "v*"
 
+permissions:
+  contents: write
+
 jobs:
   build-windows-vst3:
     runs-on: windows-2022
@@ -52,3 +55,17 @@ jobs:
           path: |
             Sample-Dicer-${{ steps.version.outputs.value }}-Windows-x64.zip
             Sample-Dicer-${{ steps.version.outputs.value }}-Windows-x64-VST3.zip
+
+      - name: Publish Windows builds to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $ver = "${{ steps.version.outputs.value }}"
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --title "Sample Dicer $tag" --generate-notes
+          }
+          gh release upload $tag "Sample-Dicer-$ver-Windows-x64.zip" "Sample-Dicer-$ver-Windows-x64-VST3.zip" --clobber

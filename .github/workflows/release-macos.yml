@@ -6,6 +6,9 @@ on:
       - "v*"
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   # Signs and notarizes when the signing secrets are configured; otherwise publishes
   # ad-hoc signed, unnotarized bundles, which is how releases are distributed today.
@@ -107,3 +110,12 @@ jobs:
           path: |
             release/**/*.pkg
             release/**/*.zip
+
+      - name: Publish macOS Universal installer and archives to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          version="$(grep -E 'project\(SampleDicer VERSION' CMakeLists.txt | sed -E 's/.*VERSION ([0-9.]+).*/\1/')"
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --title "Sample Dicer $GITHUB_REF_NAME" --generate-notes || true
+          gh release upload "$GITHUB_REF_NAME" "release/$version"/*.pkg "release/$version"/*.zip --clobber
