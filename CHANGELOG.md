@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.7.1 — 2026-12-17
+
+- Fixed `DISABLE FADE-IN / FADE-OUT (0 MS)` resetting in new plugin instances, after saving/reopening DAW projects, or when multiple instances are open simultaneously
+- Prevented programmatic/host updates in Options from overwriting the saved global fade preference
+
 ## 1.7.0 — 2026-12-13
 
 - Optional `DISABLE FADE-IN / FADE-OUT (0 MS)` setting in Options to hard-bypass slot fades and preserve full sample transients
