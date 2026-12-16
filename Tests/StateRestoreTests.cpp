@@ -97,6 +97,7 @@ public:
         testMissingRestoreSupersedesPendingLoad();
         testCorruptRestoredFileBecomesMissing();
         testNewParametersAndHistoryUndoRedo();
+        testDisableMinFadePersistsAcrossInstancesAndDoesNotClobber();
     }
 
 private:
@@ -441,6 +442,107 @@ private:
         expect(std::abs(second.state.getRawParameterValue("slot1.gain")->load() - afterDice1) < 1.0e-3f);
         second.forward();
         expect(std::abs(second.state.getRawParameterValue("slot1.gain")->load() - afterDice2) < 1.0e-3f);
+    }
+
+    void testDisableMinFadePersistsAcrossInstancesAndDoesNotClobber()
+    {
+        beginTest("Saved disableMinFade persists in APVTS, audio, state save, and survives multi-instance writes");
+
+        juce::PropertiesFile::Options options;
+        options.applicationName = "Sample Dicer";
+        options.filenameSuffix = "settings";
+        options.folderName = "Ilya Orange/Sample Dicer";
+        options.osxLibrarySubFolder = "Application Support";
+
+        struct SettingsRestoreGuard
+        {
+            juce::PropertiesFile::Options opts;
+            bool hadDisableMinFade = false;
+            bool origDisableMinFade = false;
+            bool hadLastFolder = false;
+            juce::String origLastFolder;
+            bool hadSlotFolder1 = false;
+            juce::String origSlotFolder1;
+
+            explicit SettingsRestoreGuard(juce::PropertiesFile::Options o) : opts(std::move(o))
+            {
+                juce::PropertiesFile f(opts);
+                hadDisableMinFade = f.containsKey("disableMinFade");
+                origDisableMinFade = f.getBoolValue("disableMinFade", false);
+                hadLastFolder = f.containsKey("lastFolder");
+                origLastFolder = f.getValue("lastFolder");
+                hadSlotFolder1 = f.containsKey("slotFolder1");
+                origSlotFolder1 = f.getValue("slotFolder1");
+            }
+
+            ~SettingsRestoreGuard()
+            {
+                juce::PropertiesFile f(opts);
+                if (hadDisableMinFade) f.setValue("disableMinFade", origDisableMinFade);
+                else f.removeValue("disableMinFade");
+
+                if (hadLastFolder) f.setValue("lastFolder", origLastFolder);
+                else f.removeValue("lastFolder");
+
+                if (hadSlotFolder1) f.setValue("slotFolder1", origSlotFolder1);
+                else f.removeValue("slotFolder1");
+
+                f.saveIfNeeded();
+            }
+        } guard(options);
+
+        {
+            juce::PropertiesFile f(options);
+            f.setValue("disableMinFade", false);
+            f.saveIfNeeded();
+        }
+
+        juce::TemporaryFile directory;
+        const auto folder = directory.getFile();
+        folder.createDirectory();
+        const auto wavFile = createTestWav(folder, "transient.wav", 0.5f, 4800);
+
+        {
+            auto instanceA = std::make_unique<SampleDicerAudioProcessor>();
+            auto instanceB = std::make_unique<SampleDicerAudioProcessor>();
+            instanceB->setDefaultDisableMinFade(true);
+
+            // Instance A updates its slot folder and is destroyed; it must not clobber instance B's setting.
+            instanceA->setSlotFolder(0, folder);
+            instanceA.reset();
+        }
+
+        {
+            juce::PropertiesFile f(options);
+            expect(f.getBoolValue("disableMinFade", false));
+        }
+
+        SampleDicerAudioProcessor instanceC;
+        expect(instanceC.state.getRawParameterValue("global.disableMinFade")->load() > 0.5f);
+
+        instanceC.loadSample(0, wavFile);
+        expect(pumpUntil([&] { return instanceC.sampleFile(0) == wavFile; }));
+        instanceC.prepareToPlay(48000.0, 128);
+
+        juce::AudioBuffer<float> output(2, 128);
+        juce::MidiBuffer midi;
+        midi.addEvent(juce::MidiMessage::noteOn(1, 60, 1.0f), 0);
+        instanceC.processBlock(output, midi);
+        expect(std::abs(output.getSample(0, 0) - 0.5f) < 0.05f);
+
+        juce::MemoryBlock saved;
+        instanceC.getStateInformation(saved);
+
+        {
+            juce::PropertiesFile f(options);
+            f.setValue("disableMinFade", false);
+            f.saveIfNeeded();
+        }
+
+        SampleDicerAudioProcessor instanceD;
+        expect(instanceD.state.getRawParameterValue("global.disableMinFade")->load() < 0.5f);
+        instanceD.setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
+        expect(instanceD.state.getRawParameterValue("global.disableMinFade")->load() > 0.5f);
     }
 };
 

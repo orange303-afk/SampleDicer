@@ -97,7 +97,7 @@ public:
 
     void setDefaultDisableMinFade(bool enabled);
     void setDiceSubfolders(bool enabled);
-    bool getDiceSubfolders() const noexcept { return diceSubfolders; }
+    bool getDiceSubfolders() const;
 
     juce::AudioProcessorValueTreeState state;
 
@@ -198,8 +198,6 @@ private:
 
     std::vector<Generation> history;
     int historyIndex = -1;
-
-    std::unique_ptr<juce::PropertiesFile> settings;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(SampleDicerAudioProcessor)
 };

@@ -3,6 +3,39 @@
 #include "PluginEditor.h"
 #include "Services/OfflineExporter.h"
 
+namespace
+{
+juce::PropertiesFile::Options processorSettingsOptions()
+{
+    juce::PropertiesFile::Options options;
+    options.applicationName = "Sample Dicer";
+    options.filenameSuffix = "settings";
+    options.folderName = "Ilya Orange/Sample Dicer";
+    options.osxLibrarySubFolder = "Application Support";
+    return options;
+}
+
+bool readSavedBoolSetting(const juce::String& key, bool defaultValue = false)
+{
+    juce::PropertiesFile file(processorSettingsOptions());
+    return file.getBoolValue(key, defaultValue);
+}
+
+juce::String readSavedStringSetting(const juce::String& key, const juce::String& defaultValue = {})
+{
+    juce::PropertiesFile file(processorSettingsOptions());
+    return file.getValue(key, defaultValue);
+}
+
+template <typename ValueType>
+void writeSavedSetting(const juce::String& key, const ValueType& value)
+{
+    juce::PropertiesFile file(processorSettingsOptions());
+    file.setValue(key, value);
+    file.saveIfNeeded();
+}
+} // namespace
+
 SampleDicerAudioProcessor::SampleDicerAudioProcessor()
     : AudioProcessor(BusesProperties().withOutput("Output", juce::AudioChannelSet::stereo(), true)),
       state(*this, nullptr, "STATE", layout()),
@@ -53,22 +86,7 @@ SampleDicerAudioProcessor::SampleDicerAudioProcessor()
     for (int action = 0; action < 7; ++action)
         state.addParameterListener(actionParameterId(action), this);
 
-    juce::PropertiesFile::Options options;
-    options.applicationName = "Sample Dicer";
-    options.filenameSuffix = "settings";
-    options.folderName = "Ilya Orange/Sample Dicer";
-    options.osxLibrarySubFolder = "Application Support";
-    settings = std::make_unique<juce::PropertiesFile>(options);
-
-    if (settings != nullptr)
-    {
-        diceSubfolders = settings->getBoolValue("diceSubfolders", false);
-        if (settings->getBoolValue("disableMinFade", false))
-        {
-            if (auto* parameter = state.getParameter("global.disableMinFade"))
-                parameter->setValue(1.0f);
-        }
-    }
+    diceSubfolders = readSavedBoolSetting("diceSubfolders", false);
 }
 
 SampleDicerAudioProcessor::~SampleDicerAudioProcessor()
@@ -78,9 +96,6 @@ SampleDicerAudioProcessor::~SampleDicerAudioProcessor()
 
     for (int action = 0; action < 7; ++action)
         state.removeParameterListener(actionParameterId(action), this);
-
-    if (settings != nullptr)
-        settings->saveIfNeeded();
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout SampleDicerAudioProcessor::layout()
@@ -118,7 +133,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout SampleDicerAudioProcessor::l
     p.push_back(std::make_unique<juce::AudioParameterBool>("global.key", "Chromatic Keytrack", false));
     p.push_back(std::make_unique<juce::AudioParameterBool>("global.roundRobin", "Random Round Robin", false));
     p.push_back(std::make_unique<juce::AudioParameterBool>("global.glitchMode", "Glitch Mode", false));
-    p.push_back(std::make_unique<juce::AudioParameterBool>("global.disableMinFade", "Disable Slot Fades", false));
+    p.push_back(std::make_unique<juce::AudioParameterBool>(
+        "global.disableMinFade", "Disable Slot Fades", readSavedBoolSetting("disableMinFade", false)));
     p.push_back(std::make_unique<juce::AudioParameterBool>("global.softClip", "Master Soft Clipper", false));
     p.push_back(std::make_unique<juce::AudioParameterFloat>("global.masterGain", "Master Volume", -60.f, 6.f, 0.f));
 
@@ -394,7 +410,8 @@ juce::Array<juce::File> SampleDicerAudioProcessor::collectSampleCandidates(const
     if (! folder.isDirectory())
         return candidates;
 
-    if (diceSubfolders)
+    const bool searchSubfolders = readSavedBoolSetting("diceSubfolders", diceSubfolders);
+    if (searchSubfolders)
     {
         auto indexed = sampledicer::SampleDatabase::getInstance().getAllFilesInFolderRecursive(folder);
         for (const auto& candidate : indexed)
@@ -405,7 +422,7 @@ juce::Array<juce::File> SampleDicerAudioProcessor::collectSampleCandidates(const
     if (candidates.isEmpty())
     {
         const auto wildcard = sampledicer::SampleDatabase::supportedAudioWildcard();
-        for (const auto& entry : juce::RangedDirectoryIterator(folder, diceSubfolders, wildcard, juce::File::findFiles))
+        for (const auto& entry : juce::RangedDirectoryIterator(folder, searchSubfolders, wildcard, juce::File::findFiles))
             candidates.add(entry.getFile());
     }
 
@@ -427,7 +444,7 @@ juce::File SampleDicerAudioProcessor::sampleFolderForSlot(int s) const
             return juce::File(slotFolder);
     }
 
-    auto path = settings != nullptr ? settings->getValue("lastFolder") : juce::String {};
+    auto path = readSavedStringSetting("lastFolder");
     if (path.isEmpty())
         path = state.state.getProperty("lastFolder").toString();
     return juce::File(path);
@@ -440,17 +457,15 @@ void SampleDicerAudioProcessor::setSlotFolder(int s, const juce::File& folder)
 
     state.state.setProperty("slotFolder" + juce::String(s + 1), folder.getFullPathName(), nullptr);
     state.state.setProperty("lastFolder", folder.getFullPathName(), nullptr);
-    if (settings != nullptr)
-    {
-        settings->setValue("slotFolder" + juce::String(s + 1), folder.getFullPathName());
-        settings->setValue("lastFolder", folder.getFullPathName());
-        settings->saveIfNeeded();
-    }
+    juce::PropertiesFile file(processorSettingsOptions());
+    file.setValue("slotFolder" + juce::String(s + 1), folder.getFullPathName());
+    file.setValue("lastFolder", folder.getFullPathName());
+    file.saveIfNeeded();
 }
 
 juce::File SampleDicerAudioProcessor::lastFolder() const
 {
-    auto path = settings != nullptr ? settings->getValue("lastFolder") : juce::String {};
+    auto path = readSavedStringSetting("lastFolder");
     if (path.isEmpty())
         path = state.state.getProperty("lastFolder").toString();
     return juce::File(path);
@@ -549,21 +564,18 @@ void SampleDicerAudioProcessor::triggerUiNote(bool noteOn) noexcept
 
 void SampleDicerAudioProcessor::setDefaultDisableMinFade(bool enabled)
 {
-    if (settings != nullptr)
-    {
-        settings->setValue("disableMinFade", enabled);
-        settings->saveIfNeeded();
-    }
+    writeSavedSetting("disableMinFade", enabled);
 }
 
 void SampleDicerAudioProcessor::setDiceSubfolders(bool enabled)
 {
     diceSubfolders = enabled;
-    if (settings != nullptr)
-    {
-        settings->setValue("diceSubfolders", enabled);
-        settings->saveIfNeeded();
-    }
+    writeSavedSetting("diceSubfolders", enabled);
+}
+
+bool SampleDicerAudioProcessor::getDiceSubfolders() const
+{
+    return readSavedBoolSetting("diceSubfolders", diceSubfolders);
 }
 
 void SampleDicerAudioProcessor::parameterChanged(const juce::String& parameterId, float newValue)
@@ -660,11 +672,7 @@ void SampleDicerAudioProcessor::handleLoadCompletion(const SampleLoader::Complet
     state.state.setProperty("file" + juce::String(s + 1), f.getFullPathName(), nullptr);
     state.state.setProperty("slotFolder" + juce::String(s + 1), f.getParentDirectory().getFullPathName(), nullptr);
     state.state.setProperty("lastFolder", f.getParentDirectory().getFullPathName(), nullptr);
-    if (settings != nullptr)
-    {
-        settings->setValue("lastFolder", f.getParentDirectory().getFullPathName());
-        settings->saveIfNeeded();
-    }
+    writeSavedSetting("lastFolder", f.getParentDirectory().getFullPathName());
 }
 
 ParameterSnapshot SampleDicerAudioProcessor::parameterSnapshot() const

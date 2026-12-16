@@ -116,13 +116,25 @@ public:
 
         disableFades.setButtonText("DISABLE FADE-IN / FADE-OUT (0 MS)");
         disableFades.setTooltip("Hard-bypass slot fade-in and fade-out across all 4 slots to preserve transients");
+        if (auto* parameter = state.getParameter("global.disableMinFade"))
+        {
+            disableFadesLink = std::make_unique<juce::ParameterAttachment>(
+                *parameter,
+                [this](float newValue)
+                {
+                    disableFades.setToggleState(newValue >= 0.5f, juce::dontSendNotification);
+                },
+                state.undoManager);
+            disableFadesLink->sendInitialUpdate();
+        }
         disableFades.onClick = [this]
         {
+            const bool enabled = disableFades.getToggleState();
+            if (disableFadesLink != nullptr)
+                disableFadesLink->setValueAsCompleteGesture(enabled ? 1.0f : 0.0f);
             if (onDisableFadesChanged)
-                onDisableFadesChanged(disableFades.getToggleState());
+                onDisableFadesChanged(enabled);
         };
-        disableFadesLink = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
-            state, "global.disableMinFade", disableFades);
 
         softClip.setButtonText("MASTER SOFT CLIPPER");
         softClip.setTooltip("Apply transparent soft clipping on the master output to prevent harsh > 0 dBFS peaks");
@@ -336,7 +348,7 @@ private:
     juce::TextEditor nameTemplate;
     std::unique_ptr<juce::FileChooser> folderChooser;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> glitchLink;
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> disableFadesLink;
+    std::unique_ptr<juce::ParameterAttachment> disableFadesLink;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> softClipLink;
     std::function<void(int)> onScaleChanged, onThemeChanged;
     std::function<void(bool)> onGlitchChanged, onDisableFadesChanged, onDiceSubfoldersChanged;
