@@ -1,0 +1,228 @@
+name: Publish Gumroad Release
+
+on:
+  workflow_run:
+    workflows:
+      - "Release macOS"
+      - "Windows VST3"
+    types:
+      - completed
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish (e.g. v1.7.1; leave empty for latest release)"
+        required: false
+        type: string
+      force:
+        description: "Re-upload even if this version is already on Gumroad"
+        required: false
+        default: false
+        type: boolean
+      dry_run:
+        description: "Validate assets and Gumroad state without uploading"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-gumroad-${{ github.event.inputs.tag || github.event.workflow_run.head_sha || 'latest' }}
+  cancel-in-progress: false
+
+jobs:
+  publish-gumroad:
+    runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve release tag and verify Gumroad secret
+        id: resolve
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HAS_GUMROAD_TOKEN: ${{ secrets.GUMROAD_ACCESS_TOKEN != '' }}
+        run: |
+          set -euo pipefail
+
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            TAG="${{ inputs.tag }}"
+            if [[ -z "$TAG" ]]; then
+              TAG="$(gh release list --limit 1 --json tagName --jq '.[0].tagName')"
+            fi
+          else
+            TAG="${{ github.event.workflow_run.head_branch }}"
+            if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.]+)?$ ]]; then
+              TAG="$(git tag --points-at "${{ github.event.workflow_run.head_sha }}" 'v*' | sort -V | tail -n 1 || true)"
+            fi
+            if [[ -z "$TAG" ]]; then
+              echo "Triggered workflow run is not associated with a v* release tag; skipping."
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.]+)?$ ]]; then
+            echo "Invalid release tag '$TAG'; expected vX.Y.Z" >&2
+            exit 1
+          fi
+
+          VERSION="${TAG#v}"
+
+          if [[ "$HAS_GUMROAD_TOKEN" != "true" ]]; then
+            if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+              echo "GUMROAD_ACCESS_TOKEN secret is not configured in repository settings." >&2
+              exit 1
+            fi
+            echo "::warning::GUMROAD_ACCESS_TOKEN secret is not set; skipping Gumroad publish."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "Resolved release tag=$TAG version=$VERSION"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+
+      - name: Verify all 6 GitHub Release assets exist
+        id: assets
+        if: steps.resolve.outputs.skip != 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.resolve.outputs.tag }}"
+          VER="${{ steps.resolve.outputs.version }}"
+
+          if ! ASSETS="$(gh release view "$TAG" --json assets --jq '.assets[].name' 2>/dev/null)"; then
+            if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+              echo "GitHub Release '$TAG' not found." >&2
+              exit 1
+            fi
+            echo "GitHub Release '$TAG' is not available yet; waiting."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          expected=(
+            "Sample-Dicer-${VER}-macOS-Universal.pkg"
+            "Sample-Dicer-${VER}-macOS-Universal-AU.zip"
+            "Sample-Dicer-${VER}-macOS-Universal-VST3.zip"
+            "Sample-Dicer-${VER}-macOS-Universal-Standalone.zip"
+            "Sample-Dicer-${VER}-Windows-x64.zip"
+            "Sample-Dicer-${VER}-Windows-x64-VST3.zip"
+          )
+
+          missing=()
+          for name in "${expected[@]}"; do
+            if ! grep -Fxq "$name" <<< "$ASSETS"; then
+              missing+=("$name")
+            fi
+          done
+
+          if (( ${#missing[@]} > 0 )); then
+            echo "Missing release assets for $TAG:"
+            printf '  - %s\n' "${missing[@]}"
+            if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+              exit 1
+            fi
+            echo "Waiting for remaining platform build to finish uploading..."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "All 6 release assets verified for $TAG."
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+
+      - name: Install Gumroad CLI
+        if: steps.resolve.outputs.skip != 'true' && steps.assets.outputs.skip != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL https://gumroad.com/install-cli.sh | bash
+
+          GUMROAD_BIN=""
+          for candidate in \
+            "$(command -v gumroad || true)" \
+            "$HOME/.local/bin/gumroad" \
+            "$HOME/.gumroad/bin/gumroad" \
+            "/usr/local/bin/gumroad"; do
+            if [[ -n "$candidate" && -x "$candidate" ]]; then
+              GUMROAD_BIN="$candidate"
+              break
+            fi
+          done
+
+          if [[ -z "$GUMROAD_BIN" ]]; then
+            GUMROAD_BIN="$(find "$HOME" -maxdepth 4 -type f -name gumroad -perm -111 2>/dev/null | head -n 1 || true)"
+          fi
+
+          if [[ -z "$GUMROAD_BIN" ]]; then
+            echo "Unable to locate installed gumroad binary." >&2
+            exit 1
+          fi
+
+          BIN_DIR="$(dirname "$GUMROAD_BIN")"
+          echo "$BIN_DIR" >> "$GITHUB_PATH"
+          "$GUMROAD_BIN" --version
+
+      - name: Authenticate Gumroad CLI
+        if: steps.resolve.outputs.skip != 'true' && steps.assets.outputs.skip != 'true'
+        shell: bash
+        env:
+          GUMROAD_ACCESS_TOKEN: ${{ secrets.GUMROAD_ACCESS_TOKEN }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$GUMROAD_ACCESS_TOKEN" | gumroad auth login --with-token --non-interactive
+          gumroad auth status --non-interactive
+
+      - name: Check if version is already published on Gumroad
+        id: gumroad_check
+        if: steps.resolve.outputs.skip != 'true' && steps.assets.outputs.skip != 'true' && inputs.force != true && inputs.dry_run != true
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/publish_gumroad_release.py \
+            --version "${{ steps.resolve.outputs.version }}" \
+            --check-only
+
+      - name: Download GitHub Release assets
+        if: steps.resolve.outputs.skip != 'true' && steps.assets.outputs.skip != 'true' && steps.gumroad_check.outputs.already_published != 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          VER="${{ steps.resolve.outputs.version }}"
+          gh release download "${{ steps.resolve.outputs.tag }}" \
+            --dir release-assets \
+            --clobber \
+            -p "Sample-Dicer-${VER}-macOS-Universal.pkg" \
+            -p "Sample-Dicer-${VER}-macOS-Universal-AU.zip" \
+            -p "Sample-Dicer-${VER}-macOS-Universal-VST3.zip" \
+            -p "Sample-Dicer-${VER}-macOS-Universal-Standalone.zip" \
+            -p "Sample-Dicer-${VER}-Windows-x64.zip" \
+            -p "Sample-Dicer-${VER}-Windows-x64-VST3.zip"
+          ls -lh release-assets
+
+      - name: Publish release to Gumroad
+        if: steps.resolve.outputs.skip != 'true' && steps.assets.outputs.skip != 'true' && steps.gumroad_check.outputs.already_published != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          ARGS=(--version "${{ steps.resolve.outputs.version }}" --assets-dir release-assets)
+          if [[ "${{ inputs.force }}" == "true" ]]; then
+            ARGS+=(--force)
+          fi
+          if [[ "${{ inputs.dry_run }}" == "true" ]]; then
+            ARGS+=(--dry-run)
+          fi
+          python3 scripts/publish_gumroad_release.py "${ARGS[@]}"
